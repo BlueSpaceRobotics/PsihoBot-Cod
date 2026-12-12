@@ -44,7 +44,7 @@ public class PsihoBotFieldView extends OpMode {
     boolean apasatServoRampa = false;
     private Servo servoManutaTransfer;
     boolean apasatServoManutaTransfer = false;
-    double pozitieServoManutaTransfer = 0.8;
+    double pozitieServoManutaTransfer = 0.4;
     //GoBildaPinpointDriver odometrie;
     boolean apasatTransferReverse = false;
     ElapsedTime cycleTimer = new ElapsedTime();
@@ -72,7 +72,7 @@ public class PsihoBotFieldView extends OpMode {
         servoManutaTransfer = hardwareMap.servo.get("ServoManutaTransfer");
         servoManutaTransfer.setPosition(pozitieServoManutaTransfer);
         batteryVoltage = hardwareMap.voltageSensor.iterator().next();
-        servoManutaTransfer.setDirection(Servo.Direction.REVERSE);
+        //servoManutaTransfer.setDirection(Servo.Direction.REVERSE);
         //odometrie = hardwareMap.get(GoBildaPinpointDriver.class, "Odometrie");
     }
 
@@ -128,10 +128,10 @@ public class PsihoBotFieldView extends OpMode {
         }
         apasatServoRampa = gamepad1.x;
 
-        if(gamepad1.b && !apasatServoManutaTransfer && pozitieServoManutaTransfer == 0.8)
-            pozitieServoManutaTransfer = 1;
-        else if(gamepad1.b && !apasatServoManutaTransfer && pozitieServoManutaTransfer == 1)
-            pozitieServoManutaTransfer = 0.8;
+        if(gamepad1.b && !apasatServoManutaTransfer && pozitieServoManutaTransfer == 0.4)
+            pozitieServoManutaTransfer = 0.2;
+        else if(gamepad1.b && !apasatServoManutaTransfer && pozitieServoManutaTransfer == 0.2)
+            pozitieServoManutaTransfer = 0.4;
         apasatServoManutaTransfer = gamepad1.b;
 
         /*if (gamepad1.bWasPressed()) {
