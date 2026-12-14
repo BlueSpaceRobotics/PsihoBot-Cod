@@ -3,8 +3,6 @@ import com.qualcomm.robotcore.hardware.DcMotor;
 import com.qualcomm.robotcore.hardware.DcMotorSimple;
 import com.qualcomm.robotcore.hardware.HardwareMap;
 
-//test
-
 public class MecanumDrivePetru {
     private DcMotor frontLeftMotor;
     private DcMotor frontRightMotor;
@@ -51,6 +49,11 @@ public class MecanumDrivePetru {
         frontRightMotor.setPower(frontRightPower);
         backLeftMotor.setPower(backLeftPower);
         backRightMotor.setPower(backRightPower);
+    }
+    public double[] getPowers() {
+        return new double[]{
+                frontLeftMotor.getPower(), frontRightMotor.getPower(),
+                backLeftMotor.getPower(), backRightMotor.getPower()};
     }
 
     public void drive(double forward, double right, double rotate) {
