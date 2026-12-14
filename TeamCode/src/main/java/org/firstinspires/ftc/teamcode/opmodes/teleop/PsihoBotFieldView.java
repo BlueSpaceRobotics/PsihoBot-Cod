@@ -1,7 +1,5 @@
 package org.firstinspires.ftc.teamcode.opmodes.teleop;
 
-import com.pedropathing.utils.Angle;
-import com.qualcomm.hardware.gobilda.GoBildaPinpointDriver;
 import com.qualcomm.hardware.rev.RevHubOrientationOnRobot;
 import com.qualcomm.robotcore.eventloop.opmode.OpMode;
 import com.qualcomm.robotcore.eventloop.opmode.TeleOp;
@@ -10,19 +8,24 @@ import com.qualcomm.robotcore.hardware.DcMotorSimple;
 import com.qualcomm.robotcore.hardware.IMU;
 import com.qualcomm.robotcore.hardware.Servo;
 import com.qualcomm.robotcore.hardware.VoltageSensor;
-import com.qualcomm.robotcore.util.ElapsedTime;
 
 import org.firstinspires.ftc.robotcore.external.navigation.AngleUnit;
+import org.firstinspires.ftc.robotcore.external.navigation.YawPitchRollAngles;
 import org.firstinspires.ftc.teamcode.subsystems.MecanumDrivePetru;
 
 
 @TeleOp(name = "PsihoBotFieldView")
 public class PsihoBotFieldView extends OpMode {
     // The outtake power you set with the bumpers means "power at this voltage".
-    // If you tune your shots with a fresh battery at ~13 V, set this to 13.0.
     static final double REFERENCE_VOLTAGE = 12.0;
-    // How long the B-button cycle runs, in seconds
-    static final double CYCLE_SECONDS = 10;
+
+    // Control Hub mounting. Hub stands on its edge, USB ports point UP.
+    // LOGO = which way the big REV-logo face looks, seen from behind the robot:
+    // FORWARD, BACKWARD, LEFT or RIGHT. If Pitch/Roll aren't ~0 at rest, try the next one.
+    static final RevHubOrientationOnRobot.LogoFacingDirection LOGO_DIR =
+            RevHubOrientationOnRobot.LogoFacingDirection.BACKWARD;
+    static final RevHubOrientationOnRobot.UsbFacingDirection USB_DIR =
+            RevHubOrientationOnRobot.UsbFacingDirection.UP;
 
     private DcMotor outtakeMotor;
     final MecanumDrivePetru drive = new MecanumDrivePetru();
@@ -45,10 +48,10 @@ public class PsihoBotFieldView extends OpMode {
     private Servo servoManutaTransfer;
     boolean apasatServoManutaTransfer = false;
     double pozitieServoManutaTransfer = 0.4;
-    //GoBildaPinpointDriver odometrie;
     boolean apasatTransferReverse = false;
-    ElapsedTime cycleTimer = new ElapsedTime();
-    boolean cycleRunning = false;
+
+    // For debugging: what field-centric actually sends to the drive
+    double lastNewForward = 0, lastNewRight = 0;
 
     @Override
     public void init() {
@@ -56,9 +59,11 @@ public class PsihoBotFieldView extends OpMode {
         outtakeMotor.setMode(DcMotor.RunMode.RUN_WITHOUT_ENCODER);
         outtakeMotor.setZeroPowerBehavior(DcMotor.ZeroPowerBehavior.BRAKE);
         UnghiServo = hardwareMap.servo.get("Unghi_Servo");
+        UnghiServo.setPosition(positionUnghiServo);
         drive.init(hardwareMap);
         imu = hardwareMap.get(IMU.class, "imu");
-        RevHubOrientationOnRobot revHubOrientationOnRobot = new RevHubOrientationOnRobot(RevHubOrientationOnRobot.LogoFacingDirection.UP, RevHubOrientationOnRobot.UsbFacingDirection.FORWARD);
+        RevHubOrientationOnRobot revHubOrientationOnRobot =
+                new RevHubOrientationOnRobot(LOGO_DIR, USB_DIR);
         imu.initialize(new IMU.Parameters(revHubOrientationOnRobot));
         spate_transfer = hardwareMap.dcMotor.get("spate_transfer");
         spate_transfer.setMode(DcMotor.RunMode.RUN_WITHOUT_ENCODER);
@@ -72,18 +77,24 @@ public class PsihoBotFieldView extends OpMode {
         servoManutaTransfer = hardwareMap.servo.get("ServoManutaTransfer");
         servoManutaTransfer.setPosition(pozitieServoManutaTransfer);
         batteryVoltage = hardwareMap.voltageSensor.iterator().next();
-        //servoManutaTransfer.setDirection(Servo.Direction.REVERSE);
-        //odometrie = hardwareMap.get(GoBildaPinpointDriver.class, "Odometrie");
     }
 
-    private void driveFieldRelative(double forward, double right, double rotate){
+    @Override
+    public void start() {
+        // Robot must be pointing "forward" when you press Start
+        imu.resetYaw();
+    }
+
+    private void driveFieldRelative(double forward, double right, double rotate) {
         double robotAngle = imu.getRobotYawPitchRollAngles().getYaw(AngleUnit.RADIANS);
         double theta = Math.atan2(forward, right);
         double r = Math.hypot(forward, right);
-        theta = AngleUnit.normalizeRadians(theta-robotAngle);
+        theta = AngleUnit.normalizeRadians(theta - robotAngle);
         double newForward = r * Math.sin(theta);
-        double newRight = r* Math.cos(theta);
-        drive.drive(newForward,newRight,rotate);
+        double newRight = r * Math.cos(theta);
+        lastNewForward = newForward;
+        lastNewRight = newRight;
+        drive.drive(newForward, newRight, rotate);
     }
 
     @Override
@@ -92,7 +103,14 @@ public class PsihoBotFieldView extends OpMode {
         double right   =  gamepad1.left_stick_x;
         double rotate  =  gamepad1.right_stick_x;
 
-        driveFieldRelative(forward,right,rotate);
+        // Point the robot "forward", then press Options to zero the heading
+        if (gamepad1.options) imu.resetYaw();
+
+        if (gamepad1.right_trigger > 0.5) {
+            drive.drive(forward, right, rotate);          // robot-centric, for testing
+        } else {
+            driveFieldRelative(forward, right, rotate);   // field-centric
+        }
 
         if (gamepad1.right_bumper && !lastRightBumper) {
             velocityOuttake += 0.05;
@@ -107,6 +125,7 @@ public class PsihoBotFieldView extends OpMode {
 
         positionUnghiServo = Math.max(0, Math.min(1.0, positionUnghiServo));
         velocityOuttake = Math.max(-1.0, Math.min(1.0, velocityOuttake));
+        velocityOuttake = Math.round(velocityOuttake * 20) / 20.0;   // avoid float drift
 
         if (gamepad1.y && !apasatTransfer && vitezaTransfer == 0) {
             vitezaTransfer = 0.75;
@@ -128,26 +147,15 @@ public class PsihoBotFieldView extends OpMode {
         }
         apasatServoRampa = gamepad1.x;
 
-        if(gamepad1.b && !apasatServoManutaTransfer && pozitieServoManutaTransfer == 0.4)
+        if (gamepad1.b && !apasatServoManutaTransfer && pozitieServoManutaTransfer == 0.4)
             pozitieServoManutaTransfer = 0.2;
-        else if(gamepad1.b && !apasatServoManutaTransfer && pozitieServoManutaTransfer == 0.2)
+        else if (gamepad1.b && !apasatServoManutaTransfer && pozitieServoManutaTransfer == 0.2)
             pozitieServoManutaTransfer = 0.4;
         apasatServoManutaTransfer = gamepad1.b;
 
-        /*if (gamepad1.bWasPressed()) {
-            if (!apasatServoManutaTransfer) {
-                servoManutaTransfer.setPosition(0.7);
-                apasatServoManutaTransfer = !apasatServoManutaTransfer;
-            } else {
-                servoManutaTransfer.setPosition(0.5);
-                apasatServoManutaTransfer = !apasatServoManutaTransfer;
-            }
-        }*/
-
-
-
         // Scale outtake power by battery voltage so shots stay consistent as the battery drains
         double voltage = batteryVoltage.getVoltage();
+        if (voltage < 1) voltage = REFERENCE_VOLTAGE;
         double outtakePower = velocityOuttake * REFERENCE_VOLTAGE / voltage;
         outtakePower = Math.max(-1.0, Math.min(1.0, outtakePower));
 
@@ -163,6 +171,17 @@ public class PsihoBotFieldView extends OpMode {
         lastDpadUp = gamepad1.dpad_up;
         lastDpadDown = gamepad1.dpad_down;
 
+        // Drive debugging first, so it's visible at the top
+        YawPitchRollAngles a = imu.getRobotYawPitchRollAngles();
+        telemetry.addData("Yaw", a.getYaw(AngleUnit.DEGREES));
+        telemetry.addData("Pitch", a.getPitch(AngleUnit.DEGREES));
+        telemetry.addData("Roll", a.getRoll(AngleUnit.DEGREES));
+        telemetry.addData("Stick fwd/right", "%.2f / %.2f", forward, right);
+        telemetry.addData("Sent fwd/right", "%.2f / %.2f", lastNewForward, lastNewRight);
+        double[] p = drive.getPowers();
+        telemetry.addData("FL/FR", "%.2f / %.2f", p[0], p[1]);
+        telemetry.addData("BL/BR", "%.2f / %.2f", p[2], p[3]);
+
         telemetry.addData("Pozitie Servo Rampa", pozitieServoRampa);
         telemetry.addData("Pozitie Servo Manuta Transfer", servoManutaTransfer.getPosition());
         telemetry.addData("Viteza Transfer", vitezaTransfer);
@@ -170,7 +189,6 @@ public class PsihoBotFieldView extends OpMode {
         telemetry.addData("Velocity Outtake (setting)", velocityOuttake);
         telemetry.addData("Outtake power (compensated)", outtakePower);
         telemetry.addData("Battery voltage", voltage);
-        telemetry.addData("Cycle running", cycleRunning);
         telemetry.update();
     }
 }
