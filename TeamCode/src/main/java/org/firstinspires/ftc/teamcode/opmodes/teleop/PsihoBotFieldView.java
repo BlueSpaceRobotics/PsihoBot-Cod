@@ -37,10 +37,11 @@ public class PsihoBotFieldView extends OpMode {
     double positionUnghiServo = 0.6;
     private DcMotor spate_transfer;
     private DcMotor fata_transfer;
-    double vitezaTransfer = 0;
+    double vitezaTransferFata = 0;
+    double vitezaTransferSpate = 0;
     boolean apasatTransfer = false;
     private Servo servoRampa;
-    double pozitieServoRampa = 0;
+    double pozitieServoRampa = 0.2;
     boolean apasatServoRampa = false;
     private Servo servoManutaTransfer;
     boolean apasatServoManutaTransfer = false;
@@ -66,7 +67,8 @@ public class PsihoBotFieldView extends OpMode {
         fata_transfer = hardwareMap.dcMotor.get("fata_transfer");
         fata_transfer.setMode(DcMotor.RunMode.RUN_WITHOUT_ENCODER);
         fata_transfer.setZeroPowerBehavior(DcMotor.ZeroPowerBehavior.BRAKE);
-        spate_transfer.setDirection(DcMotorSimple.Direction.REVERSE);
+        fata_transfer.setDirection(DcMotorSimple.Direction.REVERSE);
+        spate_transfer.setDirection(DcMotorSimple.Direction.FORWARD);
         servoRampa = hardwareMap.servo.get("servoRampa");
         servoRampa.setPosition(pozitieServoRampa);
         servoManutaTransfer = hardwareMap.servo.get("ServoManutaTransfer");
@@ -108,23 +110,27 @@ public class PsihoBotFieldView extends OpMode {
         positionUnghiServo = Math.max(0, Math.min(1.0, positionUnghiServo));
         velocityOuttake = Math.max(-1.0, Math.min(1.0, velocityOuttake));
 
-        if (gamepad1.y && !apasatTransfer && vitezaTransfer == 0) {
-            vitezaTransfer = 0.75;
-        } else if (gamepad1.y && !apasatTransfer && vitezaTransfer == 0.75) {
-            vitezaTransfer = 0;
+        if (gamepad1.y && !apasatTransfer && vitezaTransferFata == 0 && vitezaTransferSpate == 0) {
+            vitezaTransferFata = -1;
+            vitezaTransferSpate = -1;
+        } else if (gamepad1.y && !apasatTransfer && vitezaTransferFata == -1 && vitezaTransferSpate == -1) {
+            vitezaTransferFata = 0;
+            vitezaTransferSpate = 0;
         }
-        if (gamepad1.a && !apasatTransferReverse && vitezaTransfer == 0) {
-            vitezaTransfer = -0.75;
-        } else if (gamepad1.a && !apasatTransferReverse && vitezaTransfer == -0.75) {
-            vitezaTransfer = 0;
+        if (gamepad1.a && !apasatTransferReverse && vitezaTransferFata == 0 && vitezaTransferSpate == 0) {
+            vitezaTransferSpate = 1;
+            vitezaTransferFata = 0.5;
+        } else if (gamepad1.a && !apasatTransferReverse && vitezaTransferFata == 0.5 && vitezaTransferSpate == 1) {
+            vitezaTransferFata = 0;
+            vitezaTransferSpate = 0;
         }
         apasatTransferReverse = gamepad1.a;
         apasatTransfer = gamepad1.y;
 
-        if (gamepad1.x && !apasatServoRampa && pozitieServoRampa == 0) {
-            pozitieServoRampa = 0.5;
-        } else if (gamepad1.x && !apasatServoRampa && pozitieServoRampa == 0.5) {
-            pozitieServoRampa = 0;
+        if (gamepad1.x && !apasatServoRampa && pozitieServoRampa == 0.4) {
+            pozitieServoRampa = 0.2;
+        } else if (gamepad1.x && !apasatServoRampa && pozitieServoRampa == 0.2) {
+            pozitieServoRampa = 0.4;
         }
         apasatServoRampa = gamepad1.x;
 
@@ -155,8 +161,8 @@ public class PsihoBotFieldView extends OpMode {
         servoRampa.setPosition(pozitieServoRampa);
         outtakeMotor.setPower(outtakePower);
         UnghiServo.setPosition(positionUnghiServo);
-        fata_transfer.setPower(vitezaTransfer);
-        spate_transfer.setPower(vitezaTransfer);
+        fata_transfer.setPower(vitezaTransferFata);
+        spate_transfer.setPower(vitezaTransferSpate);
 
         lastRightBumper = gamepad1.right_bumper;
         lastLeftBumper = gamepad1.left_bumper;
@@ -165,7 +171,8 @@ public class PsihoBotFieldView extends OpMode {
 
         telemetry.addData("Pozitie Servo Rampa", pozitieServoRampa);
         telemetry.addData("Pozitie Servo Manuta Transfer", servoManutaTransfer.getPosition());
-        telemetry.addData("Viteza Transfer", vitezaTransfer);
+        telemetry.addData("Viteza Transfer Fata", vitezaTransferFata);
+        telemetry.addData("Viteza transfer Spate", vitezaTransferSpate);
         telemetry.addData("Positie Unghi Servo", positionUnghiServo);
         telemetry.addData("Velocity Outtake (setting)", velocityOuttake);
         telemetry.addData("Outtake power (compensated)", outtakePower);
