@@ -5,6 +5,7 @@ import com.qualcomm.robotcore.eventloop.opmode.OpMode;
 import com.qualcomm.robotcore.eventloop.opmode.TeleOp;
 import com.qualcomm.robotcore.hardware.DcMotor;
 import com.qualcomm.robotcore.hardware.DcMotorSimple;
+import com.qualcomm.robotcore.hardware.DistanceSensor;
 import com.qualcomm.robotcore.hardware.IMU;
 import com.qualcomm.robotcore.hardware.Servo;
 import com.qualcomm.robotcore.hardware.VoltageSensor;
@@ -12,6 +13,8 @@ import com.qualcomm.robotcore.hardware.VoltageSensor;
 import org.firstinspires.ftc.robotcore.external.navigation.AngleUnit;
 import org.firstinspires.ftc.robotcore.external.navigation.YawPitchRollAngles;
 import org.firstinspires.ftc.teamcode.subsystems.MecanumDrivePetru;
+import org.firstinspires.ftc.robotcore.external.navigation.DistanceUnit;
+
 
 
 @TeleOp(name = "PsihoBotFieldView")
@@ -40,6 +43,7 @@ public class PsihoBotFieldView extends OpMode {
     double positionUnghiServo = 0.6;
     private DcMotor spate_transfer;
     private DcMotor fata_transfer;
+    // One pair of variables for the transfer: set here, applied to the motors once at the end of loop()
     double vitezaTransferFata = 0;
     double vitezaTransferSpate = 0;
     boolean apasatTransfer = false;
@@ -50,6 +54,8 @@ public class PsihoBotFieldView extends OpMode {
     boolean apasatServoManutaTransfer = false;
     double pozitieServoManutaTransfer = 0.4;
     boolean apasatTransferReverse = false;
+    DistanceSensor senzorDistantaFata;
+    double distanta;
 
     // For debugging: what field-centric actually sends to the drive
     double lastNewForward = 0, lastNewRight = 0;
@@ -79,6 +85,7 @@ public class PsihoBotFieldView extends OpMode {
         servoManutaTransfer = hardwareMap.servo.get("ServoManutaTransfer");
         servoManutaTransfer.setPosition(pozitieServoManutaTransfer);
         batteryVoltage = hardwareMap.voltageSensor.iterator().next();
+        senzorDistantaFata = hardwareMap.get(DistanceSensor.class, "senzorDistanta");
     }
 
     @Override
@@ -105,6 +112,11 @@ public class PsihoBotFieldView extends OpMode {
         double right   =  gamepad1.left_stick_x;
         double rotate  =  gamepad1.right_stick_x;
 
+        // Deadzone: ignore stick drift near center
+        if (Math.abs(rotate)  < 0.08) rotate  = 0;
+        if (Math.abs(forward) < 0.08) forward = 0;
+        if (Math.abs(right)   < 0.08) right   = 0;
+
         // Point the robot "forward", then press Options to zero the heading
         if (gamepad1.options) imu.resetYaw();
 
@@ -113,22 +125,28 @@ public class PsihoBotFieldView extends OpMode {
         } else {
             driveFieldRelative(forward, right, rotate);   // field-centric
         }
-
+        //Viteza Outtake
         if (gamepad1.right_bumper && !lastRightBumper) {
             velocityOuttake += 0.05;
         }
         if (gamepad1.left_bumper && !lastLeftBumper) {
             velocityOuttake -= 0.05;
         }
-        if (gamepad1.dpad_up && !lastDpadUp)
-            positionUnghiServo += 0.1;
-        if (gamepad1.dpad_down && !lastDpadDown)
-            positionUnghiServo -= 0.1;
+        //Transfer catre Outtake
 
-        positionUnghiServo = Math.max(0, Math.min(1.0, positionUnghiServo));
+        distanta = senzorDistantaFata.getDistance(DistanceUnit.MM);
+        // Sensor only stops the normal (intake) transfer, so it doesn't block feeding the outtake.
+        // Remove "&& vitezaTransferFata < 0" if you want it to stop every transfer mode.
+        if (!Double.isNaN(distanta) && distanta < 20 && vitezaTransferFata != 0) {
+            vitezaTransferSpate = 0;
+            vitezaTransferFata = 0;
+        }
+//        positionUnghiServo = Math.max(0, Math.min(1.0, positionUnghiServo));
         velocityOuttake = Math.max(-1.0, Math.min(1.0, velocityOuttake));
         velocityOuttake = Math.round(velocityOuttake * 20) / 20.0;   // avoid float drift
 
+
+        // Transfer Normal
         if (gamepad1.y && !apasatTransfer && vitezaTransferFata == 0 && vitezaTransferSpate == 0) {
             vitezaTransferFata = -1;
             vitezaTransferSpate = -1;
@@ -136,6 +154,8 @@ public class PsihoBotFieldView extends OpMode {
             vitezaTransferFata = 0;
             vitezaTransferSpate = 0;
         }
+
+        //Transfer Reverse
         if (gamepad1.a && !apasatTransferReverse && vitezaTransferFata == 0 && vitezaTransferSpate == 0) {
             vitezaTransferSpate = 1;
             vitezaTransferFata = 0.5;
@@ -146,6 +166,7 @@ public class PsihoBotFieldView extends OpMode {
         apasatTransferReverse = gamepad1.a;
         apasatTransfer = gamepad1.y;
 
+        // Servo Rampa
         if (gamepad1.x && !apasatServoRampa && pozitieServoRampa == 0.4) {
             pozitieServoRampa = 0.2;
         } else if (gamepad1.x && !apasatServoRampa && pozitieServoRampa == 0.2) {
@@ -153,6 +174,8 @@ public class PsihoBotFieldView extends OpMode {
         }
         apasatServoRampa = gamepad1.x;
 
+
+        // Servo Manuta Transfer
         if (gamepad1.b && !apasatServoManutaTransfer && pozitieServoManutaTransfer == 0.4)
             pozitieServoManutaTransfer = 0.2;
         else if (gamepad1.b && !apasatServoManutaTransfer && pozitieServoManutaTransfer == 0.2)
@@ -179,15 +202,16 @@ public class PsihoBotFieldView extends OpMode {
 
         // Drive debugging first, so it's visible at the top
         YawPitchRollAngles a = imu.getRobotYawPitchRollAngles();
+        telemetry.addData("Distanta", distanta);
         telemetry.addData("Yaw", a.getYaw(AngleUnit.DEGREES));
         telemetry.addData("Pitch", a.getPitch(AngleUnit.DEGREES));
         telemetry.addData("Roll", a.getRoll(AngleUnit.DEGREES));
         telemetry.addData("Stick fwd/right", "%.2f / %.2f", forward, right);
+        telemetry.addData("Rotate", rotate);
         telemetry.addData("Sent fwd/right", "%.2f / %.2f", lastNewForward, lastNewRight);
         double[] p = drive.getPowers();
         telemetry.addData("FL/FR", "%.2f / %.2f", p[0], p[1]);
         telemetry.addData("BL/BR", "%.2f / %.2f", p[2], p[3]);
-
         telemetry.addData("Pozitie Servo Rampa", pozitieServoRampa);
         telemetry.addData("Pozitie Servo Manuta Transfer", servoManutaTransfer.getPosition());
         telemetry.addData("Viteza Transfer Fata", vitezaTransferFata);
