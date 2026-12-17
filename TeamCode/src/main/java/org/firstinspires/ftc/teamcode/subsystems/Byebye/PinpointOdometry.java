@@ -8,7 +8,6 @@ import org.firstinspires.ftc.robotcore.external.navigation.DistanceUnit;
 import org.firstinspires.ftc.robotcore.external.navigation.Pose2D;
 
 public class PinpointOdometry {
-    static final String DEVICE_NAME = "pinpoint";
     static final double X_POD_OFFSET_IN = -6.155960203155757;
     static final double Y_POD_OFFSET_IN = 6.216929278035803;
 
@@ -17,10 +16,10 @@ public class PinpointOdometry {
     private double x = 0, y = 0, heading = 0;
 
     public PinpointOdometry(HardwareMap hw) {
-        pinpoint = hw.tryGet(GoBildaPinpointDriver.class, DEVICE_NAME);
+        pinpoint = hw.tryGet(GoBildaPinpointDriver.class, ByebyeConfig.PINPOINT);
         active = pinpoint != null;
         if (active) {
-            pinpoint.setOffsets(X_POD_OFFSET_IN, Y_POD_OFFSET_IN, DistanceUnit.INCH);
+            pinpoint.setOffsets(ByebyeConfig.PINPOINT_X_POD_OFFSET_IN, ByebyeConfig.PINPOINT_Y_POD_OFFSET_IN, DistanceUnit.INCH);
             pinpoint.setEncoderResolution(GoBildaPinpointDriver.GoBildaOdometryPods.goBILDA_4_BAR_POD);
             pinpoint.setEncoderDirections(GoBildaPinpointDriver.EncoderDirection.FORWARD,
                     GoBildaPinpointDriver.EncoderDirection.FORWARD);

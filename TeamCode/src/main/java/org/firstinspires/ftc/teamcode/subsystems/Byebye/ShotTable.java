@@ -7,8 +7,10 @@ public class ShotTable {
         if (n == 1 || x <= xs[0]) return ys[0];
         if (x >= xs[n - 1]) return ys[n - 1];
         for (int i = 0; i < n - 1; i++) {
+            double dx = xs[i + 1] - xs[i];
+            if (dx == 0) return ys[i];
             if (x <= xs[i + 1]) {
-                double t = (x - xs[i]) / (xs[i + 1] - xs[i]);
+                double t = (x - xs[i]) / dx;
                 return ys[i] + t * (ys[i + 1] - ys[i]);
             }
         }

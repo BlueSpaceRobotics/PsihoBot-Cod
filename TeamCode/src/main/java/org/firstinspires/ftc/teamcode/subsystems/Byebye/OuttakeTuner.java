@@ -80,17 +80,17 @@ public class OuttakeTuner extends OpMode {
         hubs = hardwareMap.getAll(LynxModule.class);
         for (LynxModule hub : hubs) hub.setBulkCachingMode(LynxModule.BulkCachingMode.MANUAL);
         telemetry.setMsTransmissionInterval(100);
-        DcMotorEx motor = hardwareMap.get(DcMotorEx.class, "outtake");
+        DcMotorEx motor = hardwareMap.get(DcMotorEx.class, ByebyeConfig.OUTTAKE_MOTOR);
         fly = new FlywheelController(motor);
         battery = hardwareMap.voltageSensor.iterator().next();
-        voltage = Math.max(battery.getVoltage(), 6.0);
+        voltage = Math.max(battery.getVoltage(), ByebyeConfig.MIN_VOLTAGE_FOR_COMP);
     }
 
     @Override
     public void loop() {
         for (LynxModule hub : hubs) hub.clearBulkCache();
         if (voltageTimer.milliseconds() > 200) {
-            voltage = Math.max(battery.getVoltage(), 6.0);
+            voltage = Math.max(battery.getVoltage(), ByebyeConfig.MIN_VOLTAGE_FOR_COMP);
             voltageTimer.reset();
         }
 

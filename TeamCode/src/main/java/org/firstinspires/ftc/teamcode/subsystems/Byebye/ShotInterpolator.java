@@ -11,6 +11,10 @@ public final class ShotInterpolator {
         return interpolate(distanceIn, POWER);
     }
 
+    public static double rpmFor(double distanceIn) {
+        return ShotTable.rpmFor(distanceIn);
+    }
+
     public static double hoodFor(double distanceIn) {
         return interpolate(distanceIn, HOOD);
     }

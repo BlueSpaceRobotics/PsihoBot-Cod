@@ -25,18 +25,14 @@ public class FlywheelController {
 
     // ----- Motor / flywheel -----
     /** Encoder ticks per FLYWHEEL revolution (bare 6000rpm goBILDA = 28; multiply by any gearing). */
-    public static final double TICKS_PER_REV = 28.0;
-    public static final double REFERENCE_VOLTAGE = 12.0;
+    public static final double TICKS_PER_REV = ByebyeConfig.FLYWHEEL_TICKS_PER_REV;
+    public static final double REFERENCE_VOLTAGE = ByebyeConfig.NOMINAL_VOLTAGE;
 
     // ----- "Ready to shoot" detection -----
-    public static final double AT_SPEED_TOLERANCE_RPM = 75.0;
-    public static final double AT_SPEED_TOLERANCE_FRACTION = 0.02;
-    public static final long AT_SPEED_HOLD_MS = 150;
+    public double kV = ByebyeConfig.FLYWHEEL_KV;
+    public double kS = ByebyeConfig.FLYWHEEL_KS;
 
-    public double kV = DEFAULT_KV;
-    public double kS = DEFAULT_KS;
-
-    private final PidfController pid = new PidfController(DEFAULT_KP, DEFAULT_KI, DEFAULT_KD);
+    private final PidfController pid = new PidfController(ByebyeConfig.FLYWHEEL_KP, ByebyeConfig.FLYWHEEL_KI, ByebyeConfig.FLYWHEEL_KD);
     private final DcMotorEx motor;
     private final ElapsedTime atSpeedTimer = new ElapsedTime();
     private final ElapsedTime faultTimer = new ElapsedTime();
@@ -101,7 +97,7 @@ public class FlywheelController {
             return;
         }
 
-        double vScale = REFERENCE_VOLTAGE / Math.max(voltage, 6.0);
+        double vScale = REFERENCE_VOLTAGE / Math.max(voltage, ByebyeConfig.MIN_VOLTAGE_FOR_COMP);
         double ff = (kV * targetRpm + Math.signum(targetRpm) * kS) * vScale;
         double correction = pid.calculate(targetRpm - measuredRpm, 0);
 
@@ -120,9 +116,10 @@ public class FlywheelController {
             atSpeed = false;
         } else {
             power = Range.clip(ff + correction, -1.0, 1.0);
-            double tol = Math.max(AT_SPEED_TOLERANCE_RPM, AT_SPEED_TOLERANCE_FRACTION * Math.abs(targetRpm));
+            double tol = Math.max(ByebyeConfig.FLYWHEEL_TOLERANCE_RPM,
+                    ByebyeConfig.FLYWHEEL_TOLERANCE_FRACTION * Math.abs(targetRpm));
             if (Math.abs(targetRpm - measuredRpm) <= tol) {
-                if (atSpeedTimer.milliseconds() >= AT_SPEED_HOLD_MS) atSpeed = true;
+                if (atSpeedTimer.milliseconds() >= ByebyeConfig.FLYWHEEL_AT_SPEED_HOLD_MS) atSpeed = true;
             } else {
                 atSpeedTimer.reset();
                 atSpeed = false;
@@ -134,6 +131,7 @@ public class FlywheelController {
     public void stop() {
         targetRpm = 0;
         openLoop = false;
+        atSpeed = false;
         motor.setPower(0);
     }
 
