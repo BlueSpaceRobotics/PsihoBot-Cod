@@ -5,11 +5,11 @@ import com.qualcomm.hardware.rev.RevHubOrientationOnRobot;
 import com.qualcomm.robotcore.eventloop.opmode.OpMode;
 import com.qualcomm.robotcore.eventloop.opmode.TeleOp;
 import com.qualcomm.robotcore.hardware.DcMotor;
+import com.qualcomm.robotcore.hardware.DcMotorEx;
 import com.qualcomm.robotcore.hardware.DcMotorSimple;
 import com.qualcomm.robotcore.hardware.DistanceSensor;
 import com.qualcomm.robotcore.hardware.IMU;
 import com.qualcomm.robotcore.hardware.Servo;
-import com.qualcomm.robotcore.hardware.VoltageSensor;
 import com.qualcomm.robotcore.util.ElapsedTime;
 
 import org.firstinspires.ftc.robotcore.external.navigation.AngleUnit;
@@ -23,23 +23,27 @@ import java.util.List;
 public class PsihoBotFieldView extends OpMode {
 
     // ======================= TUNING =======================
-    // The outtake power you set with the bumpers means "power at this voltage".
-    static final double REFERENCE_VOLTAGE = 12.0;
+    // OUTTAKE: speed in encoder ticks per second, from -MAX_TICKS_OUTTAKE to +MAX_TICKS_OUTTAKE
+    static final double MAX_TICKS_OUTTAKE = 2400;
+    static final double OUTTAKE_STEP = 120;         // ticks per second added by each bumper press
+    // TRANSFER: the speeds in this file are fractions of the motor's top speed (1 = top, 0.5 = half).
+    // Top speed in ticks per second; 0 = use the motor type chosen in the robot configuration.
+    static final double MAX_TICKS_FATA = 0;
+    static final double MAX_TICKS_SPATE = 0;
     static final double STICK_DEADZONE = 0.08;
-    static final double OUTTAKE_STEP = 0.05;
-    static final double DISTANCE_STOP_MM = 20;      // ball closer than this = detected
-    static final double FEED_TIME_S = 3.5;          // how long B runs the transfer into the outtake
+    // Ball closer than this (mm) = detected
+    static final double DISTANCE_STOP_SPATE_MM = 40;
+    static final double DISTANCE_STOP_FATA_MM = 50;
+    static final double FEED_TIME_S = 1.5;          // how long B runs the transfer into the outtake
     // Front sensor must see a ball this long without a break to stop the transfer
     // (a ball just rolling past is shorter and is ignored)
-    static final double FRONT_FULL_TIME_S = 2.0;
-    // Battery voltage changes slowly; reading it every loop wastes ~2 ms per loop.
-    static final double VOLTAGE_READ_INTERVAL_S = 0.5;
+    static final double FRONT_FULL_TIME_S = 0.2;
     // Set to false in competition: fewer telemetry lines = less work per loop.
     static final boolean DEBUG_TELEMETRY = true;
 
     // Servo positions (first value = position at init, B / X toggles to the second)
     static final double UNGHI_POS = 0.6;
-    static final double RAMPA_START = 0.2, RAMPA_ALT = 0.4;
+    static final double RAMPA_START = 0.25, RAMPA_ALT = 0.95;
     static final double MANUTA_START = 0.4, MANUTA_ALT = 0.2;
 
     // Control Hub mounting. Hub stands on its edge, USB ports point UP.
@@ -53,10 +57,10 @@ public class PsihoBotFieldView extends OpMode {
     // ======================= TRANSFER MODES =======================
     enum TransferMode {
         OFF(0, 0),
-        INTAKE(-1, -1),          // Y  (normal transfer)
-        INTAKE_SPATE_FULL(-1, 0),// Y, back sensor saw a ball: spate stopped, fata keeps going
-        REVERSE(0.5, 1),         // A  (fata, spate)
-        FEED(-1, -1);            // B  feeding the outtake for FEED_TIME_S (vitezaTransferOuttake)
+        INTAKE(1, 0.5),           // A  pulls balls in
+        INTAKE_SPATE_FULL(1, 0),  // A, back sensor saw a ball: spate stopped, fata keeps going
+        REVERSE(-1, -0.5),        // Y  reverse
+        FEED(1, 0.5);            // B  feeding the outtake for FEED_TIME_S (vitezaTransferOuttake)
 
         final double fata, spate;
         TransferMode(double fata, double spate) { this.fata = fata; this.spate = spate; }
@@ -66,7 +70,6 @@ public class PsihoBotFieldView extends OpMode {
     final MecanumDrivePetru drive = new MecanumDrivePetru();
     private List<LynxModule> hubs;
     private IMU imu;
-    private VoltageSensor batteryVoltage;
     private DistanceSensor senzorDistantaFata;
     private DistanceSensor senzorDistantaSpate;
 
@@ -76,12 +79,11 @@ public class PsihoBotFieldView extends OpMode {
     private CachedServo unghiServo, servoRampa, servoManutaTransfer;
 
     // ======================= STATE =======================
-    private double velocityOuttake = 0;
+    private double velocityOuttake = 0;         // ticks per second
     private TransferMode transferMode = TransferMode.OFF;
     private boolean rampaAlt = false;
     private boolean manutaAlt = false;
     private boolean manutaBeforeFeed = false;   // servo position to go back to after B
-    private double voltage = REFERENCE_VOLTAGE;
     private double distantaFata = Double.NaN;
     private double distantaSpate = Double.NaN;
     private boolean frontBallSeen = false;      // front sensor currently sees a ball
@@ -89,7 +91,6 @@ public class PsihoBotFieldView extends OpMode {
     // Previous button states for edge detection
     private boolean lastRB, lastLB, lastY, lastA, lastX, lastB, lastOptions;
 
-    private final ElapsedTime voltageTimer = new ElapsedTime();
     private final ElapsedTime feedTimer = new ElapsedTime();
     private final ElapsedTime frontBallTimer = new ElapsedTime();
     private final ElapsedTime loopTimer = new ElapsedTime();
@@ -108,22 +109,22 @@ public class PsihoBotFieldView extends OpMode {
 
         drive.init(hardwareMap);
 
-        DcMotor outtake = hardwareMap.dcMotor.get("outtake");
-        outtake.setMode(DcMotor.RunMode.RUN_WITHOUT_ENCODER);
+        DcMotorEx outtake = hardwareMap.get(DcMotorEx.class, "outtake");
+        outtake.setMode(DcMotor.RunMode.RUN_USING_ENCODER);
         outtake.setZeroPowerBehavior(DcMotor.ZeroPowerBehavior.BRAKE);
-        outtakeMotor = new CachedMotor(outtake);
+        outtakeMotor = new CachedMotor(outtake, MAX_TICKS_OUTTAKE);
 
-        DcMotor spate = hardwareMap.dcMotor.get("spate_transfer");
-        spate.setMode(DcMotor.RunMode.RUN_WITHOUT_ENCODER);
+        DcMotorEx spate = hardwareMap.get(DcMotorEx.class, "spate_transfer");
+        spate.setMode(DcMotor.RunMode.RUN_USING_ENCODER);
         spate.setZeroPowerBehavior(DcMotor.ZeroPowerBehavior.BRAKE);
-        spate.setDirection(DcMotorSimple.Direction.FORWARD);
-        spateTransfer = new CachedMotor(spate);
+        spate.setDirection(DcMotorSimple.Direction.REVERSE);
+        spateTransfer = new CachedMotor(spate, MAX_TICKS_SPATE);
 
-        DcMotor fata = hardwareMap.dcMotor.get("fata_transfer");
-        fata.setMode(DcMotor.RunMode.RUN_WITHOUT_ENCODER);
+        DcMotorEx fata = hardwareMap.get(DcMotorEx.class, "fata_transfer");
+        fata.setMode(DcMotor.RunMode.RUN_USING_ENCODER);
         fata.setZeroPowerBehavior(DcMotor.ZeroPowerBehavior.BRAKE);
-        fata.setDirection(DcMotorSimple.Direction.REVERSE);
-        fataTransfer = new CachedMotor(fata);
+        fata.setDirection(DcMotorSimple.Direction.FORWARD);
+        fataTransfer = new CachedMotor(fata, MAX_TICKS_FATA);
 
         unghiServo = new CachedServo(hardwareMap.servo.get("Unghi_Servo"));
         servoRampa = new CachedServo(hardwareMap.servo.get("servoRampa"));
@@ -135,7 +136,6 @@ public class PsihoBotFieldView extends OpMode {
         imu = hardwareMap.get(IMU.class, "imu");
         imu.initialize(new IMU.Parameters(new RevHubOrientationOnRobot(LOGO_DIR, USB_DIR)));
 
-        batteryVoltage = hardwareMap.voltageSensor.iterator().next();
         senzorDistantaFata = hardwareMap.get(DistanceSensor.class, "senzorDistantaFata");
         senzorDistantaSpate = hardwareMap.get(DistanceSensor.class, "senzorDistantaSpate");
     }
@@ -144,7 +144,6 @@ public class PsihoBotFieldView extends OpMode {
     public void start() {
         // Robot must be pointing "forward" when you press Start
         imu.resetYaw();
-        voltageTimer.reset();
         loopTimer.reset();
     }
 
@@ -179,7 +178,7 @@ public class PsihoBotFieldView extends OpMode {
         // ---------------- OUTTAKE SPEED ----------------
         if (gamepad1.right_bumper && !lastRB) velocityOuttake += OUTTAKE_STEP;
         if (gamepad1.left_bumper  && !lastLB) velocityOuttake -= OUTTAKE_STEP;
-        velocityOuttake = clamp(Math.round(velocityOuttake * 20) / 20.0);  // avoid float drift
+        velocityOuttake = Math.max(-MAX_TICKS_OUTTAKE, Math.min(MAX_TICKS_OUTTAKE, velocityOuttake));
 
         // ---------------- TRANSFER ----------------
         boolean intakeOn = transferMode == TransferMode.INTAKE
@@ -188,10 +187,10 @@ public class PsihoBotFieldView extends OpMode {
         // Y and A are ignored while B is feeding the outtake.
         // Each button toggles its own mode; pressing it from another mode switches directly.
         if (transferMode != TransferMode.FEED) {
-            if (gamepad1.y && !lastY) {
+            if (gamepad1.a && !lastA) {
                 transferMode = intakeOn ? TransferMode.OFF : TransferMode.INTAKE;
             }
-            if (gamepad1.a && !lastA) {
+            if (gamepad1.y && !lastY) {
                 transferMode = (transferMode == TransferMode.REVERSE) ? TransferMode.OFF : TransferMode.REVERSE;
             }
         }
@@ -208,19 +207,19 @@ public class PsihoBotFieldView extends OpMode {
             transferMode = TransferMode.OFF;
         }
 
-        // Distance sensors are slow I2C: each one is read only while its result matters,
-        // and only during the normal transfer, so they never block reverse or B.
+        // Both sensors are read every loop, in every mode, so telemetry is always live.
+        // They only STOP motors while pulling balls in (A), never during reverse (Y) or B.
+        distantaSpate = senzorDistantaSpate.getDistance(DistanceUnit.MM);
+        distantaFata = senzorDistantaFata.getDistance(DistanceUnit.MM);
         if (transferMode == TransferMode.INTAKE) {
             // Ball at the back -> stop only spate_transfer
-            distantaSpate = senzorDistantaSpate.getDistance(DistanceUnit.MM);
-            if (!Double.isNaN(distantaSpate) && distantaSpate < DISTANCE_STOP_MM) {
+            if (!Double.isNaN(distantaSpate) && distantaSpate < DISTANCE_STOP_SPATE_MM) {
                 transferMode = TransferMode.INTAKE_SPATE_FULL;
             }
         }
         if (transferMode == TransferMode.INTAKE || transferMode == TransferMode.INTAKE_SPATE_FULL) {
             // Ball at the front for FRONT_FULL_TIME_S -> transfer is full, stop everything
-            distantaFata = senzorDistantaFata.getDistance(DistanceUnit.MM);
-            if (!Double.isNaN(distantaFata) && distantaFata < DISTANCE_STOP_MM) {
+            if (!Double.isNaN(distantaFata) && distantaFata < DISTANCE_STOP_FATA_MM) {
                 if (!frontBallSeen) {
                     frontBallSeen = true;               // just appeared: start counting
                     frontBallTimer.reset();
@@ -238,18 +237,10 @@ public class PsihoBotFieldView extends OpMode {
         // ---------------- SERVOS ----------------
         if (gamepad1.x && !lastX) rampaAlt = !rampaAlt;
 
-        // ---------------- VOLTAGE COMPENSATION ----------------
-        if (voltageTimer.seconds() > VOLTAGE_READ_INTERVAL_S) {
-            double v = batteryVoltage.getVoltage();
-            if (v > 1) voltage = v;
-            voltageTimer.reset();
-        }
-        double outtakePower = clamp(velocityOuttake * REFERENCE_VOLTAGE / voltage);
-
         // ---------------- WRITE OUTPUTS (only sent if changed) ----------------
-        outtakeMotor.set(outtakePower);
-        fataTransfer.set(transferMode.fata);
-        spateTransfer.set(transferMode.spate);
+        outtakeMotor.setTicks(velocityOuttake);
+        fataTransfer.setFraction(transferMode.fata);
+        spateTransfer.setFraction(transferMode.spate);
         servoRampa.set(rampaAlt ? RAMPA_ALT : RAMPA_START);
         servoManutaTransfer.set(manutaAlt ? MANUTA_ALT : MANUTA_START);
         // unghiServo is fixed at UNGHI_POS (set in init)
@@ -271,8 +262,10 @@ public class PsihoBotFieldView extends OpMode {
             telemetry.addData("Transfer", transferMode);
         }
         telemetry.addData("Velocity Outtake (setting)", velocityOuttake);
-        telemetry.addData("Outtake power (compensated)", "%.3f", outtakePower);
-        telemetry.addData("Battery voltage", "%.2f", voltage);
+        // target / real speed in ticks per second: the two numbers should be close
+        telemetry.addData("Outtake target / real", "%.0f / %.0f", outtakeMotor.target(), outtakeMotor.real());
+        telemetry.addData("Fata target / real", "%.0f / %.0f", fataTransfer.target(), fataTransfer.real());
+        telemetry.addData("Spate target / real", "%.0f / %.0f", spateTransfer.target(), spateTransfer.real());
         telemetry.addData("Distanta Fata / Spate (mm)", "%.0f / %.0f", distantaFata, distantaSpate);
         telemetry.addData("Front ball seen (s)", "%.1f", frontBallSeen ? frontBallTimer.seconds() : 0.0);
 
@@ -308,25 +301,33 @@ public class PsihoBotFieldView extends OpMode {
         return Math.abs(v) < STICK_DEADZONE ? 0 : v;
     }
 
-    private static double clamp(double v) {
-        return Math.max(-1.0, Math.min(1.0, v));
-    }
-
     // ======================= WRITE-CACHING WRAPPERS =======================
     private static final class CachedMotor {
-        private static final double EPS = 0.005;
-        private final DcMotor motor;
+        private static final double EPS = 1;              // ticks per second
+        private final DcMotorEx motor;
+        private final double maxTicks;                    // top speed, ticks per second
         private double last = Double.NaN;
 
-        CachedMotor(DcMotor motor) { this.motor = motor; }
+        CachedMotor(DcMotorEx motor, double maxTicks) {
+            this.motor = motor;
+            this.maxTicks = maxTicks > 0 ? maxTicks
+                    : motor.getMotorType().getAchieveableMaxTicksPerSecond();
+        }
 
-        void set(double power) {
-            boolean mustStop = power == 0 && last != 0;   // always let an exact 0 through
-            if (Double.isNaN(last) || mustStop || Math.abs(power - last) > EPS) {
-                motor.setPower(power);
-                last = power;
+        /** fraction of top speed, -1 to 1 */
+        void setFraction(double fraction) { setTicks(fraction * maxTicks); }
+
+        /** ticks per second */
+        void setTicks(double ticks) {
+            boolean mustStop = ticks == 0 && last != 0;   // always let an exact 0 through
+            if (Double.isNaN(last) || mustStop || Math.abs(ticks - last) > EPS) {
+                motor.setVelocity(ticks);
+                last = ticks;
             }
         }
+
+        double target() { return last; }
+        double real() { return motor.getVelocity(); }     // comes from the bulk read
     }
 
     private static final class CachedServo {
