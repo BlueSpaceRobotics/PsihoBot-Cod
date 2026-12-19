@@ -14,6 +14,12 @@ try {
     $classes = 'TeamCode/build/intermediates/javac/debug/compileDebugJavaWithJavac/classes'
     & "$env:JAVA_HOME/bin/java.exe" -cp $classes TeamCode/checks/AimChecks.java
     if ($LASTEXITCODE) { throw 'Offline checks failed' }
+    $lab = 'TeamCode/build/offline-simulator'
+    New-Item -ItemType Directory -Force $lab | Out-Null
+    & "$env:JAVA_HOME/bin/javac.exe" -encoding UTF-8 -cp $classes -d $lab tools/simulator/ByebyeLab.java
+    if ($LASTEXITCODE) { throw 'Lab compilation failed' }
+    & "$env:JAVA_HOME/bin/java.exe" '-Djava.awt.headless=true' -cp "$classes;$lab" ByebyeLab "$lab/preview.png"
+    if ($LASTEXITCODE) { throw 'Simulator checks failed' }
 } finally {
     $env:JAVA_HOME = $oldJava
     $env:ANDROID_HOME = $oldAndroid

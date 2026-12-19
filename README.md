@@ -1,3 +1,7 @@
+# Team 24155 · ByeBye
+
+[TeamCode map](TeamCode/README.md) · [Offline simulator](tools/simulator/README.md) · [Test checklist](TeamCode/checks/README.md)
+
 ## NOTICE
 
 This repository contains the public FTC SDK for the BIOBUZZ (2026-2027) competition season.
