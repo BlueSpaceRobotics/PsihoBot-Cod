@@ -22,8 +22,8 @@ public class GoalVision {
     static final int BLUE_FIRST_ID = 38, BLUE_LAST_ID = 45;
     static final int TAGS_PER_CELL = 4;
 
-    static final double CAMERA_PITCH_DEG = 30.0;
-    static final double DISTANCE_OFFSET_IN = 0.0;
+    private int previousCell = -1;
+    private int previousId = -1;
     static final long MAX_STALENESS_MS = 120;
     static final double TX_FILTER_ALPHA = 0.7;
 
@@ -41,6 +41,9 @@ public class GoalVision {
     public int goalTagCount = 0;
     public String idsSeen = "none";
     public long staleness = -1;
+    public boolean diagnostics;
+    public String frameStatus = "waiting";
+    public String tagReadings = "";
 
     public GoalVision(HardwareMap hw) {
         limelight = hw.tryGet(Limelight3A.class, DEVICE_NAME);
@@ -53,7 +56,7 @@ public class GoalVision {
 
     public boolean isConnected() { return connected; }
     public Alliance getAlliance() { return alliance; }
-    public void setAlliance(Alliance a) { alliance = a; }
+    public void setAlliance(Alliance a) { if (alliance != a) txFilterInit = false; alliance = a; }
 
     public void start() {
         if (connected) limelight.start();
@@ -70,19 +73,26 @@ public class GoalVision {
         goalCell = -1;
         goalTagCount = 0;
         idsSeen = "none";
+        staleness = -1;
+        tagReadings = "";
+        frameStatus = "limelight missing from hardware map";
         if (!connected) return;
 
         LLResult r = limelight.getLatestResult();
-        if (r == null || !r.isValid()) {
+        staleness = r == null ? -1 : r.getStaleness();
+        if (r == null || !r.isValid() || r.getPipelineIndex() != TAG_PIPELINE) {
+            frameStatus = r == null ? "no result yet" : r.getPipelineIndex() != TAG_PIPELINE
+                    ? "wrong pipeline: " + r.getPipelineIndex() : "no valid target";
             txFilterInit = false;
             return;
         }
-        staleness = r.getStaleness();
-        if (staleness > MAX_STALENESS_MS) {
+        frameStatus = "stale frame";
+        if (staleness < 0 || staleness > MAX_STALENESS_MS) {
             txFilterInit = false;
             return;
         }
 
+        frameStatus = "no fiducials";
         List<LLResultTypes.FiducialResult> tags = r.getFiducialResults();
         if (tags == null || tags.isEmpty()) {
             txFilterInit = false;
@@ -91,7 +101,10 @@ public class GoalVision {
 
         int first = alliance == Alliance.RED ? RED_FIRST_ID : BLUE_FIRST_ID;
         int last = alliance == Alliance.RED ? RED_LAST_ID : BLUE_LAST_ID;
-        int cells = (last - first + 1) / TAGS_PER_CELL;
+        frameStatus = "no matching alliance/ID";
+        int selected = selectedId();
+        if (selected >= 0) first = last = selected;
+        int cells = selected >= 0 ? 1 : (last - first + 1) / TAGS_PER_CELL;
         int[] count = new int[cells];
         double[] area = new double[cells];
         double[] txSum = new double[cells];
@@ -103,13 +116,21 @@ public class GoalVision {
             int id = t.getFiducialId();
             if (ids.length() > 0) ids.append(' ');
             ids.append(id);
+            if (diagnostics) {
+                Pose3D raw = t.getTargetPoseCameraSpace();
+                Position xyz = raw == null ? null : raw.getPosition();
+                double range = xyz == null ? Double.NaN : horizontalDistance(xyz.toUnit(DistanceUnit.INCH));
+                tagReadings += String.format(java.util.Locale.US, "%d  tx %+.1f deg  range %.1f in%n",
+                        id, t.getTargetXDegrees(), range);
+            }
+            if (!Double.isFinite(t.getTargetXDegrees())) continue;
             if (id < first || id > last) continue;
             int c = (id - first) / TAGS_PER_CELL;
             count[c]++;
             area[c] += t.getTargetArea();
             txSum[c] += t.getTargetXDegrees();
             Pose3D pose = t.getTargetPoseCameraSpace();
-            if (pose != null) {
+            if (pose != null && pose.getPosition() != null) {
                 double d = horizontalDistance(pose.getPosition().toUnit(DistanceUnit.INCH));
                 if (d > 1 && !Double.isNaN(d) && !Double.isInfinite(d)) {
                     distSum[c] += d;
@@ -129,10 +150,14 @@ public class GoalVision {
             return;
         }
 
+        frameStatus = "target found";
         goalVisible = true;
         goalCell = best;
         goalTagCount = count[best];
         goalTx = txSum[best] / count[best];
+        if (previousCell != best || previousId != selected) txFilterInit = false;
+        previousCell = best;
+        previousId = selected;
         if (!txFilterInit) {
             goalTxFiltered = goalTx;
             txFilterInit = true;
@@ -140,14 +165,19 @@ public class GoalVision {
             goalTxFiltered += TX_FILTER_ALPHA * (goalTx - goalTxFiltered);
         }
         if (distCount[best] > 0) {
-            goalDistanceIn = distSum[best] / distCount[best] + DISTANCE_OFFSET_IN;
-            has3d = true;
+            goalDistanceIn = distSum[best] / distCount[best] + ByebyeConfig.RANGE_OFFSET_IN;
+            has3d = Double.isFinite(goalDistanceIn) && goalDistanceIn > 0;
+            if (!has3d) goalDistanceIn = Double.NaN;
         }
     }
 
+    public int selectedId() {
+        return alliance == Alliance.RED ? ByebyeConfig.RED_AIM_ID : ByebyeConfig.BLUE_AIM_ID;
+    }
+
     private static double horizontalDistance(Position p) {
-        double pitch = Math.toRadians(CAMERA_PITCH_DEG);
+        double pitch = Math.toRadians(ByebyeConfig.CAMERA_PITCH_DEG);
         double forward = p.z * Math.cos(pitch) + p.y * Math.sin(pitch);
-        return Math.hypot(p.x, forward);
+        return forward > 0 ? Math.hypot(p.x, forward) : Double.NaN;
     }
 }

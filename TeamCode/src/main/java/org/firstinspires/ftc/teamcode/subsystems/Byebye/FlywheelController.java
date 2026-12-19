@@ -12,31 +12,21 @@ import com.qualcomm.robotcore.util.Range;
  * The feed-forward does ~all the work, the PID only trims the remaining error, so the
  * flywheel recovers quickly after each shot and doesn't hunt.
  *
- * Gains below are STARTING POINTS. Run the "Byebye Outtake Tuner" OpMode to measure kV/kS
- * and tune kP/kI/kD, then paste the results into the DEFAULT_* constants.
+ * Starting gains come from ByebyeConfig.FLYWHEEL_*. Run the "Byebye Outtake Tuner" OpMode to
+ * measure kV/kS and tune kP/kI/kD, then paste the results into ByebyeConfig.
  */
 public class FlywheelController {
-    // ----- Gains (power per rpm). kV default = 1 / free-speed rpm -----
-    public static final double DEFAULT_KV = 1.0 / 6000.0;
-    public static final double DEFAULT_KS = 0.0;
-    public static final double DEFAULT_KP = 0.0004;
-    public static final double DEFAULT_KI = 0.0;
-    public static final double DEFAULT_KD = 0.0;
-
-    // ----- Motor / flywheel -----
-    /** Encoder ticks per FLYWHEEL revolution (bare 6000rpm goBILDA = 28; multiply by any gearing). */
-    public static final double TICKS_PER_REV = 28.0;
-    public static final double REFERENCE_VOLTAGE = 12.0;
 
     // ----- "Ready to shoot" detection -----
     public static final double AT_SPEED_TOLERANCE_RPM = 75.0;
     public static final double AT_SPEED_TOLERANCE_FRACTION = 0.02;
     public static final long AT_SPEED_HOLD_MS = 150;
 
-    public double kV = DEFAULT_KV;
-    public double kS = DEFAULT_KS;
+    public double kV = ByebyeConfig.FLYWHEEL_KV;
+    public double kS = ByebyeConfig.FLYWHEEL_KS;
 
-    private final PidfController pid = new PidfController(DEFAULT_KP, DEFAULT_KI, DEFAULT_KD);
+    private final PidfController pid = new PidfController(
+            ByebyeConfig.FLYWHEEL_KP, ByebyeConfig.FLYWHEEL_KI, ByebyeConfig.FLYWHEEL_KD);
     private final DcMotorEx motor;
     private final ElapsedTime atSpeedTimer = new ElapsedTime();
     private final ElapsedTime faultTimer = new ElapsedTime();
@@ -57,6 +47,15 @@ public class FlywheelController {
         pid.integralLimit = 0.15;
     }
 
+    /** Copy the current ByebyeConfig.FLYWHEEL_* gains in (so Panels edits apply live). */
+    public void loadGainsFromConfig() {
+        kV = ByebyeConfig.FLYWHEEL_KV;
+        kS = ByebyeConfig.FLYWHEEL_KS;
+        pid.kP = ByebyeConfig.FLYWHEEL_KP;
+        pid.kI = ByebyeConfig.FLYWHEEL_KI;
+        pid.kD = ByebyeConfig.FLYWHEEL_KD;
+    }
+
     public PidfController getPid() {
         return pid;
     }
@@ -66,12 +65,13 @@ public class FlywheelController {
     }
 
     public void setTargetRpm(double rpm) {
+        if (openLoop) { pid.reset(); faultTimer.reset(); atSpeedTimer.reset(); }
         openLoop = false;
-        if (rpm != targetRpm) {
-            targetRpm = rpm;
+        if (Math.abs(rpm - targetRpm) > AT_SPEED_TOLERANCE_RPM || (rpm == 0) != (targetRpm == 0)) {
             atSpeed = false;
             atSpeedTimer.reset();
         }
+        targetRpm = rpm;
     }
 
     /** Bypass the controller (used by the characterization routine). */
@@ -82,7 +82,16 @@ public class FlywheelController {
 
     /** Call exactly once per loop. */
     public void update(double voltage) {
-        measuredRpm = motor.getVelocity() * 60.0 / TICKS_PER_REV;
+        double ticks = ByebyeConfig.FLYWHEEL_TICKS_PER_REV;
+        measuredRpm = ticks > 0 && Double.isFinite(ticks) ? motor.getVelocity() * 60.0 / ticks : Double.NaN;
+        if (!openLoop && (!Double.isFinite(measuredRpm) || !Double.isFinite(targetRpm))) {
+            encoderFault = true;
+            atSpeed = false;
+            power = 0;
+            motor.setPower(0);
+            pid.reset();
+            return;
+        }
 
         if (openLoop) {
             power = Range.clip(openLoopPower, -1.0, 1.0);
@@ -101,7 +110,7 @@ public class FlywheelController {
             return;
         }
 
-        double vScale = REFERENCE_VOLTAGE / Math.max(voltage, 6.0);
+        double vScale = ByebyeConfig.NOMINAL_VOLTAGE / Math.max(voltage, 6.0);
         double ff = (kV * targetRpm + Math.signum(targetRpm) * kS) * vScale;
         double correction = pid.calculate(targetRpm - measuredRpm, 0);
 

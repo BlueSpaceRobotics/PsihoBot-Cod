@@ -26,7 +26,6 @@ public class PathingTest extends LinearOpMode {
     private final Pose start = poseFactory.of(47, 8, 90);
     private final Pose path1 = poseFactory.of(47, 23, 90);
     private final Pose point2 = poseFactory.of(16, 23, 180);
-    private final Pose point3Start = poseFactory.of(16, 23, 90);
     private final Pose point3 = poseFactory.of(16, 47, 180);
     private final Pose point4 = poseFactory.of(9.6563, 47, 180);
     private final Pose point5 = poseFactory.of(22.0312, 47.2422, 180);
@@ -90,7 +89,7 @@ public class PathingTest extends LinearOpMode {
     }
 
     public Path path3() {
-        return Paths.line(point3Start, point3).linear(point3Start, point3);
+        return Paths.line(point2, point3).linear(point2, point3);
     }
 
     public Path path4() {

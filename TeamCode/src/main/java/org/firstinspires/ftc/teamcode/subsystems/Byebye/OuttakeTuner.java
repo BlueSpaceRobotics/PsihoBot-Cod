@@ -21,7 +21,7 @@ import java.util.List;
  *     Order that works: kV (from step 1) -> kP until fast without oscillating -> kD only if it rings -> kI last, tiny.
  *  4. Bumpers change the test RPM by 100.  B = stop everything.
  *
- * When happy, copy the printed gains into FlywheelController.DEFAULT_*.
+ * When happy, copy the printed gains into ByebyeConfig.FLYWHEEL_*.
  */
 @TeleOp(name = "Byebye Outtake Tuner", group = "Byebye")
 public class OuttakeTuner extends OpMode {
@@ -34,15 +34,6 @@ public class OuttakeTuner extends OpMode {
     private static final double STEP_DURATION_MS = 4000;
     private static final String[] PARAM_NAMES = {"kP", "kI", "kD", "kV", "kS"};
     private static final double[] PARAM_SEEDS = {1e-4, 1e-6, 1e-5, 1e-4, 0.01};
-
-    private static class ButtonEdge {
-        private boolean last = false;
-        boolean pressed(boolean now) {
-            boolean r = now && !last;
-            last = now;
-            return r;
-        }
-    }
 
     private final ButtonEdge aBtn = new ButtonEdge(), bBtn = new ButtonEdge(), xBtn = new ButtonEdge();
     private final ButtonEdge yBtn = new ButtonEdge(), backBtn = new ButtonEdge();
@@ -83,14 +74,14 @@ public class OuttakeTuner extends OpMode {
         DcMotorEx motor = hardwareMap.get(DcMotorEx.class, "outtake");
         fly = new FlywheelController(motor);
         battery = hardwareMap.voltageSensor.iterator().next();
-        voltage = Math.max(battery.getVoltage(), 6.0);
+        voltage = ByebyeConfig.validVoltage(battery.getVoltage());
     }
 
     @Override
     public void loop() {
         for (LynxModule hub : hubs) hub.clearBulkCache();
         if (voltageTimer.milliseconds() > 200) {
-            voltage = Math.max(battery.getVoltage(), 6.0);
+            voltage = ByebyeConfig.validVoltage(battery.getVoltage());
             voltageTimer.reset();
         }
 
@@ -199,7 +190,7 @@ public class OuttakeTuner extends OpMode {
             if (sumCount > 0) {
                 charRpm.add(sumRpm / sumCount);
                 // Normalise to 12V so the result matches how the controller scales feed-forward
-                charPower.add(p * FlywheelController.REFERENCE_VOLTAGE / voltage);
+                charPower.add(p * ByebyeConfig.NOMINAL_VOLTAGE / voltage);
             }
             sumRpm = 0;
             sumCount = 0;

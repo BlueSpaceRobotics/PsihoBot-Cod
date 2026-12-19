@@ -114,10 +114,10 @@ public class PsihoBotFieldView extends OpMode {
         fataTransfer = new CachedMotor(fata);
 
         unghiServo = new CachedServo(hardwareMap.servo.get("Unghi_Servo"));
-        servoRampa = new CachedServo(hardwareMap.servo.get("servoRampa"));
+        //servoRampa = new CachedServo(hardwareMap.servo.get("servoRampa"));
         servoManutaTransfer = new CachedServo(hardwareMap.servo.get("ServoManutaTransfer"));
         unghiServo.set(UNGHI_POS);
-        servoRampa.set(RAMPA_START);
+        //servoRampa.set(RAMPA_START);
         servoManutaTransfer.set(MANUTA_START);
 
         imu = hardwareMap.get(IMU.class, "imu");
@@ -187,7 +187,7 @@ public class PsihoBotFieldView extends OpMode {
         }
 
         // ---------------- SERVOS ----------------
-        if (gamepad1.x && !lastX) rampaAlt = !rampaAlt;
+       // if (gamepad1.x && !lastX) rampaAlt = !rampaAlt;
         if (gamepad1.b && !lastB) manutaAlt = !manutaAlt;
 
         // ---------------- VOLTAGE COMPENSATION ----------------
@@ -202,7 +202,7 @@ public class PsihoBotFieldView extends OpMode {
         outtakeMotor.set(outtakePower);
         fataTransfer.set(transferMode.fata);
         spateTransfer.set(transferMode.spate);
-        servoRampa.set(rampaAlt ? RAMPA_ALT : RAMPA_START);
+        //servoRampa.set(rampaAlt ? RAMPA_ALT : RAMPA_START);
         servoManutaTransfer.set(manutaAlt ? MANUTA_ALT : MANUTA_START);
         // unghiServo is fixed at UNGHI_POS (set in init)
 

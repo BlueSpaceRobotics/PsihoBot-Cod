@@ -57,7 +57,7 @@ public class DriveOuttakeTeleOp extends OpMode {
     @Override
     public void init() {
         drive.init(hardwareMap);
-        localizer = new PinpointLocalizer(hardwareMap, Constants.localizerConfig);
+//        localizer = new PinpointLocalizer(hardwareMap, Constants.localizerConfig);
         localizer.setPose(new Pose(OuttakeConfig.START_X, OuttakeConfig.START_Y, Math.toRadians(OuttakeConfig.START_HEADING_DEG)));
         localizer.update();
 

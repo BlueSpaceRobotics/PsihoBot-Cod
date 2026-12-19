@@ -28,13 +28,13 @@ public class DriveShaper {
         double dt = Math.min(timer.seconds(), 0.1);
         timer.reset();
 
-        double targetForward = shape(rawForward, ByebyeConfig.STICK_DEADZONE, ByebyeConfig.DRIVE_EXPO) * speedScale;
-        double targetStrafe = shape(rawStrafe, ByebyeConfig.STICK_DEADZONE, ByebyeConfig.DRIVE_EXPO) * speedScale;
-        double targetTurn = shape(rawTurn, ByebyeConfig.STICK_DEADZONE, ByebyeConfig.TURN_EXPO) * speedScale * ByebyeConfig.TURN_SCALE;
+        double targetForward = shape(rawForward, ByebyeConfig.SHAPER_STICK_DEADZONE, ByebyeConfig.SHAPER_DRIVE_EXPO) * speedScale;
+        double targetStrafe = shape(rawStrafe, ByebyeConfig.SHAPER_STICK_DEADZONE, ByebyeConfig.SHAPER_DRIVE_EXPO) * speedScale;
+        double targetTurn = shape(rawTurn, ByebyeConfig.SHAPER_STICK_DEADZONE, ByebyeConfig.SHAPER_TURN_EXPO) * speedScale * ByebyeConfig.SHAPER_TURN_SCALE;
 
-        forward = slew(forward, targetForward, ByebyeConfig.DRIVE_ACCEL, ByebyeConfig.DRIVE_DECEL, dt);
-        strafe = slew(strafe, targetStrafe, ByebyeConfig.DRIVE_ACCEL, ByebyeConfig.DRIVE_DECEL, dt);
-        turn = slew(turn, targetTurn, ByebyeConfig.TURN_ACCEL, ByebyeConfig.TURN_DECEL, dt);
+        forward = slew(forward, targetForward, ByebyeConfig.SHAPER_DRIVE_ACCEL, ByebyeConfig.SHAPER_DRIVE_DECEL, dt);
+        strafe = slew(strafe, targetStrafe, ByebyeConfig.SHAPER_DRIVE_ACCEL, ByebyeConfig.SHAPER_DRIVE_DECEL, dt);
+        turn = slew(turn, targetTurn, ByebyeConfig.SHAPER_TURN_ACCEL, ByebyeConfig.SHAPER_TURN_DECEL, dt);
     }
 
     public void reset() {

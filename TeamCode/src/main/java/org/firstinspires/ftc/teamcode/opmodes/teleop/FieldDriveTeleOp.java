@@ -28,7 +28,7 @@ public class FieldDriveTeleOp extends OpMode {
     @Override
     public void init() {
         drive.init(hardwareMap);
-        localizer = new PinpointLocalizer(hardwareMap, Constants.localizerConfig);
+//        localizer = new PinpointLocalizer(hardwareMap, Constants.localizerConfig);
         localizer.update();
     }
 
