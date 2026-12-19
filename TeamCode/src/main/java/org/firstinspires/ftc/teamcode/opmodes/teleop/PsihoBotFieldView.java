@@ -27,7 +27,11 @@ public class PsihoBotFieldView extends OpMode {
     static final double REFERENCE_VOLTAGE = 12.0;
     static final double STICK_DEADZONE = 0.08;
     static final double OUTTAKE_STEP = 0.05;
-    static final double DISTANCE_STOP_MM = 20;
+    static final double DISTANCE_STOP_MM = 20;      // ball closer than this = detected
+    static final double FEED_TIME_S = 3.5;          // how long B runs the transfer into the outtake
+    // Front sensor must see a ball this long without a break to stop the transfer
+    // (a ball just rolling past is shorter and is ignored)
+    static final double FRONT_FULL_TIME_S = 2.0;
     // Battery voltage changes slowly; reading it every loop wastes ~2 ms per loop.
     static final double VOLTAGE_READ_INTERVAL_S = 0.5;
     // Set to false in competition: fewer telemetry lines = less work per loop.
@@ -49,8 +53,10 @@ public class PsihoBotFieldView extends OpMode {
     // ======================= TRANSFER MODES =======================
     enum TransferMode {
         OFF(0, 0),
-        INTAKE(-1, -1),     // Y  (normal transfer)
-        REVERSE(0.5, 1);    // A  (fata, spate)
+        INTAKE(-1, -1),          // Y  (normal transfer)
+        INTAKE_SPATE_FULL(-1, 0),// Y, back sensor saw a ball: spate stopped, fata keeps going
+        REVERSE(0.5, 1),         // A  (fata, spate)
+        FEED(-1, -1);            // B  feeding the outtake for FEED_TIME_S (vitezaTransferOuttake)
 
         final double fata, spate;
         TransferMode(double fata, double spate) { this.fata = fata; this.spate = spate; }
@@ -62,6 +68,7 @@ public class PsihoBotFieldView extends OpMode {
     private IMU imu;
     private VoltageSensor batteryVoltage;
     private DistanceSensor senzorDistantaFata;
+    private DistanceSensor senzorDistantaSpate;
 
     // Motors/servos wrapped with a write cache: a command is only sent to the hub
     // when the value actually changes. Every hub write costs ~1-2 ms of loop time.
@@ -73,13 +80,18 @@ public class PsihoBotFieldView extends OpMode {
     private TransferMode transferMode = TransferMode.OFF;
     private boolean rampaAlt = false;
     private boolean manutaAlt = false;
+    private boolean manutaBeforeFeed = false;   // servo position to go back to after B
     private double voltage = REFERENCE_VOLTAGE;
-    private double distanta = Double.NaN;
+    private double distantaFata = Double.NaN;
+    private double distantaSpate = Double.NaN;
+    private boolean frontBallSeen = false;      // front sensor currently sees a ball
 
     // Previous button states for edge detection
     private boolean lastRB, lastLB, lastY, lastA, lastX, lastB, lastOptions;
 
     private final ElapsedTime voltageTimer = new ElapsedTime();
+    private final ElapsedTime feedTimer = new ElapsedTime();
+    private final ElapsedTime frontBallTimer = new ElapsedTime();
     private final ElapsedTime loopTimer = new ElapsedTime();
 
     // For debugging: what field-centric actually sends to the drive
@@ -124,7 +136,8 @@ public class PsihoBotFieldView extends OpMode {
         imu.initialize(new IMU.Parameters(new RevHubOrientationOnRobot(LOGO_DIR, USB_DIR)));
 
         batteryVoltage = hardwareMap.voltageSensor.iterator().next();
-        senzorDistantaFata = hardwareMap.get(DistanceSensor.class, "senzorDistanta");
+        senzorDistantaFata = hardwareMap.get(DistanceSensor.class, "senzorDistantaFata");
+        senzorDistantaSpate = hardwareMap.get(DistanceSensor.class, "senzorDistantaSpate");
     }
 
     @Override
@@ -169,26 +182,61 @@ public class PsihoBotFieldView extends OpMode {
         velocityOuttake = clamp(Math.round(velocityOuttake * 20) / 20.0);  // avoid float drift
 
         // ---------------- TRANSFER ----------------
+        boolean intakeOn = transferMode == TransferMode.INTAKE
+                || transferMode == TransferMode.INTAKE_SPATE_FULL;
+
+        // Y and A are ignored while B is feeding the outtake.
         // Each button toggles its own mode; pressing it from another mode switches directly.
-        if (gamepad1.y && !lastY) {
-            transferMode = (transferMode == TransferMode.INTAKE) ? TransferMode.OFF : TransferMode.INTAKE;
-        }
-        if (gamepad1.a && !lastA) {
-            transferMode = (transferMode == TransferMode.REVERSE) ? TransferMode.OFF : TransferMode.REVERSE;
+        if (transferMode != TransferMode.FEED) {
+            if (gamepad1.y && !lastY) {
+                transferMode = intakeOn ? TransferMode.OFF : TransferMode.INTAKE;
+            }
+            if (gamepad1.a && !lastA) {
+                transferMode = (transferMode == TransferMode.REVERSE) ? TransferMode.OFF : TransferMode.REVERSE;
+            }
         }
 
-        // Distance sensor is slow I2C: only read it when it actually matters (during intake).
-        // It only stops the INTAKE, so it never blocks feeding the outtake.
+        // B: move the hand servo, feed the outtake for FEED_TIME_S, then servo back + transfer off
+        if (gamepad1.b && !lastB && transferMode != TransferMode.FEED) {
+            manutaBeforeFeed = manutaAlt;
+            manutaAlt = !manutaAlt;
+            transferMode = TransferMode.FEED;
+            feedTimer.reset();
+        }
+        if (transferMode == TransferMode.FEED && feedTimer.seconds() >= FEED_TIME_S) {
+            manutaAlt = manutaBeforeFeed;
+            transferMode = TransferMode.OFF;
+        }
+
+        // Distance sensors are slow I2C: each one is read only while its result matters,
+        // and only during the normal transfer, so they never block reverse or B.
         if (transferMode == TransferMode.INTAKE) {
-            distanta = senzorDistantaFata.getDistance(DistanceUnit.MM);
-            if (!Double.isNaN(distanta) && distanta < DISTANCE_STOP_MM) {
-                transferMode = TransferMode.OFF;
+            // Ball at the back -> stop only spate_transfer
+            distantaSpate = senzorDistantaSpate.getDistance(DistanceUnit.MM);
+            if (!Double.isNaN(distantaSpate) && distantaSpate < DISTANCE_STOP_MM) {
+                transferMode = TransferMode.INTAKE_SPATE_FULL;
             }
+        }
+        if (transferMode == TransferMode.INTAKE || transferMode == TransferMode.INTAKE_SPATE_FULL) {
+            // Ball at the front for FRONT_FULL_TIME_S -> transfer is full, stop everything
+            distantaFata = senzorDistantaFata.getDistance(DistanceUnit.MM);
+            if (!Double.isNaN(distantaFata) && distantaFata < DISTANCE_STOP_MM) {
+                if (!frontBallSeen) {
+                    frontBallSeen = true;               // just appeared: start counting
+                    frontBallTimer.reset();
+                } else if (frontBallTimer.seconds() >= FRONT_FULL_TIME_S) {
+                    transferMode = TransferMode.OFF;
+                    frontBallSeen = false;
+                }
+            } else {
+                frontBallSeen = false;                  // ball gone: it was just passing by
+            }
+        } else {
+            frontBallSeen = false;                      // not intaking: start fresh next time
         }
 
         // ---------------- SERVOS ----------------
         if (gamepad1.x && !lastX) rampaAlt = !rampaAlt;
-        if (gamepad1.b && !lastB) manutaAlt = !manutaAlt;
 
         // ---------------- VOLTAGE COMPENSATION ----------------
         if (voltageTimer.seconds() > VOLTAGE_READ_INTERVAL_S) {
@@ -217,11 +265,16 @@ public class PsihoBotFieldView extends OpMode {
 
         // ---------------- TELEMETRY ----------------
         telemetry.addData("Loop", "%.1f ms (%.0f Hz)", loopMs, loopMs > 0 ? 1000.0 / loopMs : 0);
-        telemetry.addData("Transfer", transferMode);
+        if (transferMode == TransferMode.FEED) {
+            telemetry.addData("Transfer", "FEED (%.1f s left)", FEED_TIME_S - feedTimer.seconds());
+        } else {
+            telemetry.addData("Transfer", transferMode);
+        }
         telemetry.addData("Velocity Outtake (setting)", velocityOuttake);
         telemetry.addData("Outtake power (compensated)", "%.3f", outtakePower);
         telemetry.addData("Battery voltage", "%.2f", voltage);
-        telemetry.addData("Distanta (mm)", distanta);
+        telemetry.addData("Distanta Fata / Spate (mm)", "%.0f / %.0f", distantaFata, distantaSpate);
+        telemetry.addData("Front ball seen (s)", "%.1f", frontBallSeen ? frontBallTimer.seconds() : 0.0);
 
         if (DEBUG_TELEMETRY) {
             telemetry.addData("Yaw", "%.1f", angles.getYaw(AngleUnit.DEGREES));
