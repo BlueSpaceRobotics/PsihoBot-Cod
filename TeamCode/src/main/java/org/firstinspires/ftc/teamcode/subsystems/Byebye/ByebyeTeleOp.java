@@ -64,6 +64,9 @@ public class ByebyeTeleOp extends OpMode {
     private VoltageSensor batteryVoltage;
 
     private FlywheelController flywheel;
+    private DcMotorEx outtakeMotor;
+    private double shooterAmps = Double.NaN;
+    private final ElapsedTime currentTimer = new ElapsedTime();
     private GoalVision vision;
     private PinpointOdometry odom;
 
@@ -122,7 +125,7 @@ public class ByebyeTeleOp extends OpMode {
     private double vitezaTransferFata = 0;
     private double vitezaTransferSpate = 0;
     private double distanta = Double.NaN;
-    private int closeReads = 0;
+    private final IntakeMonitor intakeMonitor = new IntakeMonitor();
     public static double TAG_LOST_HOLD_MS = 250;        // chassis braking grace period only
     public static double ROBOT_AIM_KD = 0.05;           // gyro damping on auto-aim (raise if it wobbles, lower if sluggish)
     public static double ROBOT_AIM_MIN_TURN = 0.05;     // minimum turn power so the robot actually moves near the target
@@ -152,7 +155,7 @@ public class ByebyeTeleOp extends OpMode {
 
         drive.init(hardwareMap);
 
-        DcMotorEx outtakeMotor = hardwareMap.get(DcMotorEx.class, "outtake");
+        outtakeMotor = hardwareMap.get(DcMotorEx.class, "outtake");
         flywheel = new FlywheelController(outtakeMotor);
 
         spate_transfer = hardwareMap.dcMotor.get("spate_transfer");
@@ -186,7 +189,7 @@ public class ByebyeTeleOp extends OpMode {
             }
         }
 
-        senzorDistantaFata = hardwareMap.get(DistanceSensor.class, "senzorDistanta");
+        senzorDistantaFata = hardwareMap.tryGet(DistanceSensor.class, "senzorDistanta");
         batteryVoltage = hardwareMap.voltageSensor.iterator().next();
 
         imu = hardwareMap.get(IMU.class, "imu");
@@ -222,7 +225,7 @@ public class ByebyeTeleOp extends OpMode {
         telemetry.addData("Turela servo", turretStatus());
         telemetry.addData("Yaw / Pitch / Roll", "%.1f / %.1f / %.1f",
                 a.getYaw(AngleUnit.DEGREES), a.getPitch(AngleUnit.DEGREES), a.getRoll(AngleUnit.DEGREES));
-        telemetry.addData("Distance sensor (mm)", "%.1f", senzorDistantaFata.getDistance(DistanceUnit.MM));
+        telemetry.addData("Distance sensor (mm)", "%.1f", distanceMm());
         telemetry.addData("Battery (V)", "%.2f", voltage);
         telemetry.update();
     }
@@ -468,8 +471,7 @@ public class ByebyeTeleOp extends OpMode {
         autoRpmTrim = Range.clip(autoRpmTrim, -600, 600);
 
         autoActive = aimHeld && (!turretRequested || (ENABLE_TURRET && !gamepad2.left_bumper && tracker != null && validTurretTag()))
-                && Double.isFinite(aimTx) && vision.goalVisible && vision.has3d
-                && ShotInterpolator.inRange(goalDistanceIn) && ShotInterpolator.inRange(vision.goalDistanceIn);
+                && ShotInterpolator.canUse(vision.goalVisible, vision.has3d, aimTx, goalDistanceIn, vision.goalDistanceIn);
         if (autoActive) {
             wantedPower = Range.clip(ShotInterpolator.powerFor(goalDistanceIn) + autoPowerTrim, 0, 1);
             wantedRpm = Math.max(0, ShotInterpolator.rpmFor(goalDistanceIn) + autoRpmTrim);
@@ -509,6 +511,10 @@ public class ByebyeTeleOp extends OpMode {
         }
     }
 
+    private double distanceMm() {
+        return senzorDistantaFata == null ? Double.NaN : senzorDistantaFata.getDistance(DistanceUnit.MM);
+    }
+
     private void handleTransfer() {
         if (transferButton.pressed(gamepad1.y)) {
             transferMode = (transferMode == TransferMode.INTAKE) ? TransferMode.OFF : TransferMode.INTAKE;
@@ -518,18 +524,13 @@ public class ByebyeTeleOp extends OpMode {
         }
 
         if (transferMode == TransferMode.INTAKE) {
-            distanta = senzorDistantaFata.getDistance(DistanceUnit.MM);
-            if (!Double.isNaN(distanta) && distanta < SENSOR_STOP_MM) {
-                if (++closeReads >= SENSOR_CONFIRM_READS) {
-                    transferMode = TransferMode.OFF;
-                    closeReads = 0;
-                    gamepad1.rumble(150);
-                }
-            } else {
-                closeReads = 0;
+            distanta = distanceMm();
+            if (intakeMonitor.stop(distanta, SENSOR_STOP_MM, SENSOR_CONFIRM_READS)) {
+                transferMode = TransferMode.OFF;
+                gamepad1.rumble(150);
             }
         } else {
-            closeReads = 0;
+            intakeMonitor.reset();
         }
 
         switch (transferMode) {
@@ -663,15 +664,23 @@ public class ByebyeTeleOp extends OpMode {
             telemetry.addData("Outtake", "%s  set %.2f  sent %.2f", autoActive ? "AUTO" : "MANUAL", wantedPower, sentPower);
             telemetry.addData("Outtake rpm (needs encoder)", "%.0f", flywheel.getMeasuredRpm());
         }
+        if (currentTimer.milliseconds() >= 500) {
+            shooterAmps = outtakeMotor.getCurrent(org.firstinspires.ftc.robotcore.external.navigation.CurrentUnit.AMPS);
+            currentTimer.reset();
+        }
+        telemetry.addData("Shooter current (A)", "%.2f", shooterAmps);
         telemetry.addData("Transfer", transferMode);
+        if (intakeMonitor.fault) telemetry.addLine("Intake stopped: check distance sensor / settings");
+        telemetry.addData("Vision", vision.frameStatus);
         telemetry.addData("Unghi / Rampa / Manuta", "%.2f / %.2f / %.2f",
                 positionUnghiServo, pozitieServoRampa, pozitieServoManutaTransfer);
         telemetry.addData("Turela", turretStatus());
 
-        telemetry.addData("Pinpoint pose (in, deg)", odom.isActive()
+        if (odom.ready()) telemetry.addData("Pinpoint velocity cm/s X/Y", "%.1f / %.1f", odom.vx(), odom.vy());
+        telemetry.addData("Pinpoint pose (in, deg)", odom.ready()
                 ? String.format(Locale.US, "%.1f, %.1f, %.0f (%s)", odom.getX(), odom.getY(),
                 Math.toDegrees(odom.getHeading()), odom.getStatus())
-                : "missing");
+                : odom.getStatus());
         telemetry.addData("Yaw / Pitch / Roll", "%.1f / %.1f / %.1f",
                 a.getYaw(AngleUnit.DEGREES), a.getPitch(AngleUnit.DEGREES), a.getRoll(AngleUnit.DEGREES));
         telemetry.addData("Sent fwd/right/rot", "%.2f / %.2f / %.2f", sentForward, sentRight, sentRotate);

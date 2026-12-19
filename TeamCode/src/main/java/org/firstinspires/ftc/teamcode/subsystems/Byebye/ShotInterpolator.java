@@ -4,6 +4,10 @@ package org.firstinspires.ftc.teamcode.subsystems.Byebye;
 public final class ShotInterpolator {
     private ShotInterpolator() {}
 
+    public static boolean canUse(boolean visible, boolean pose, double error, double filtered, double raw) {
+        return visible && pose && Double.isFinite(error) && inRange(filtered) && inRange(raw);
+    }
+
     public static boolean inRange(double distance) {
         double[] x = ByebyeConfig.SHOT_DIST_IN, p = ByebyeConfig.SHOT_POWER;
         double[] r = ByebyeConfig.SHOT_RPM, h = ByebyeConfig.SHOT_HOOD;

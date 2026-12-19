@@ -34,6 +34,37 @@ public class AimChecks {
         check(ByebyeConfig.validVoltage(Double.POSITIVE_INFINITY) == 12);
         check(ByebyeConfig.validVoltage(0) == 12);
         check(ByebyeConfig.validVoltage(13.2) == 13.2);
+        check(ShotInterpolator.canUse(true,true,0,60,61));
+        check(!ShotInterpolator.canUse(false,true,0,60,61));
+        check(!ShotInterpolator.canUse(true,false,0,60,61));
+        check(!ShotInterpolator.canUse(true,true,Double.NaN,60,61));
+        check(!ShotInterpolator.canUse(true,true,0,60,120));
+        check(!ShotInterpolator.canUse(true,true,0,20,60));
+        IntakeMonitor intake = new IntakeMonitor();
+        check(!intake.stop(12,20,2));
+        check(!intake.stop(80,20,2));
+        check(!intake.stop(13,20,2));
+        check(intake.stop(13,20,2) && !intake.fault);
+        check(intake.stop(Double.NaN,20,2) && intake.fault);
+        check(intake.stop(0,20,2) && intake.fault);
+        check(intake.stop(100,20,0) && intake.fault);
+        check(!intake.stop(100,20,2) && !intake.fault);
+        // Synthetic plant assumes a linear 100 degrees per unit of virtual command.
+        for (int sign : new int[]{-1,1}) {
+            TurretTracker sim = TurretTracker.smallWindow(sign);
+            long now = 1000;
+            sim.update(now,false,0);
+            for (double target : new double[]{7,-6,0}) {
+                for (int k=0;k<200;k++) {
+                    double error = target - (sim.position()-.5)*100;
+                    sim.update(now+=20,true,error*sign);
+                }
+                check(Math.abs(target-(sim.position()-.5)*100) <= .76);
+                double hold = sim.position();
+                for (int k=0;k<50;k++) sim.update(now+=20,false,20);
+                check(sim.position() == hold);
+            }
+        }
         ByebyeConfig.SHOT_DIST_IN[1] = 36;
         check(!ShotInterpolator.inRange(60));
         double[] left = {.45,.5,.56}, right = {.7,.65,.59};

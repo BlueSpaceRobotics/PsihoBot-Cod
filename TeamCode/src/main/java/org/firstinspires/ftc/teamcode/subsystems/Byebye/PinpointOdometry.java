@@ -50,6 +50,14 @@ public class PinpointOdometry {
         return active ? String.valueOf(pinpoint.getDeviceStatus()) : "missing";
     }
 
+    public boolean ready() {
+        return active && "READY".equals(getStatus()) && Double.isFinite(x)
+                && Double.isFinite(y) && Double.isFinite(heading);
+    }
+
+    public double vx() { return ready() ? pinpoint.getVelX(DistanceUnit.CM) : Double.NaN; }
+    public double vy() { return ready() ? pinpoint.getVelY(DistanceUnit.CM) : Double.NaN; }
+
     public double getX() { return x; }
     public double getY() { return y; }
     public double getHeading() { return heading; }
