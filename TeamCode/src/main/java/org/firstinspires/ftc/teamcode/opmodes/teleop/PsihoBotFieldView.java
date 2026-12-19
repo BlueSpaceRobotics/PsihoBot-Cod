@@ -1,5 +1,6 @@
 package org.firstinspires.ftc.teamcode.opmodes.teleop;
 
+import com.qualcomm.hardware.lynx.LynxModule;
 import com.qualcomm.hardware.rev.RevHubOrientationOnRobot;
 import com.qualcomm.robotcore.eventloop.opmode.OpMode;
 import com.qualcomm.robotcore.eventloop.opmode.TeleOp;
@@ -9,18 +10,33 @@ import com.qualcomm.robotcore.hardware.DistanceSensor;
 import com.qualcomm.robotcore.hardware.IMU;
 import com.qualcomm.robotcore.hardware.Servo;
 import com.qualcomm.robotcore.hardware.VoltageSensor;
+import com.qualcomm.robotcore.util.ElapsedTime;
 
 import org.firstinspires.ftc.robotcore.external.navigation.AngleUnit;
+import org.firstinspires.ftc.robotcore.external.navigation.DistanceUnit;
 import org.firstinspires.ftc.robotcore.external.navigation.YawPitchRollAngles;
 import org.firstinspires.ftc.teamcode.subsystems.MecanumDrivePetru;
-import org.firstinspires.ftc.robotcore.external.navigation.DistanceUnit;
 
-
+import java.util.List;
 
 @TeleOp(name = "PsihoBotFieldView")
 public class PsihoBotFieldView extends OpMode {
+
+    // ======================= TUNING =======================
     // The outtake power you set with the bumpers means "power at this voltage".
     static final double REFERENCE_VOLTAGE = 12.0;
+    static final double STICK_DEADZONE = 0.08;
+    static final double OUTTAKE_STEP = 0.05;
+    static final double DISTANCE_STOP_MM = 20;
+    // Battery voltage changes slowly; reading it every loop wastes ~2 ms per loop.
+    static final double VOLTAGE_READ_INTERVAL_S = 0.5;
+    // Set to false in competition: fewer telemetry lines = less work per loop.
+    static final boolean DEBUG_TELEMETRY = true;
+
+    // Servo positions (first value = position at init, B / X toggles to the second)
+    static final double UNGHI_POS = 0.6;
+    static final double RAMPA_START = 0.2, RAMPA_ALT = 0.4;
+    static final double MANUTA_START = 0.4, MANUTA_ALT = 0.2;
 
     // Control Hub mounting. Hub stands on its edge, USB ports point UP.
     // LOGO = which way the big REV-logo face looks, seen from behind the robot:
@@ -30,60 +46,83 @@ public class PsihoBotFieldView extends OpMode {
     static final RevHubOrientationOnRobot.UsbFacingDirection USB_DIR =
             RevHubOrientationOnRobot.UsbFacingDirection.UP;
 
-    private DcMotor outtakeMotor;
+    // ======================= TRANSFER MODES =======================
+    enum TransferMode {
+        OFF(0, 0),
+        INTAKE(-1, -1),     // Y  (normal transfer)
+        REVERSE(0.5, 1);    // A  (fata, spate)
+
+        final double fata, spate;
+        TransferMode(double fata, double spate) { this.fata = fata; this.spate = spate; }
+    }
+
+    // ======================= HARDWARE =======================
     final MecanumDrivePetru drive = new MecanumDrivePetru();
-    IMU imu;
-    VoltageSensor batteryVoltage;
-    double velocityOuttake = 0;
-    boolean lastRightBumper = false;
-    boolean lastLeftBumper = false;
-    boolean lastDpadUp = false;
-    boolean lastDpadDown = false;
-    private Servo UnghiServo;
-    double positionUnghiServo = 0.6;
-    private DcMotor spate_transfer;
-    private DcMotor fata_transfer;
-    // One pair of variables for the transfer: set here, applied to the motors once at the end of loop()
-    double vitezaTransferFata = 0;
-    double vitezaTransferSpate = 0;
-    boolean apasatTransfer = false;
-    private Servo servoRampa;
-    double pozitieServoRampa = 0.2;
-    boolean apasatServoRampa = false;
-    private Servo servoManutaTransfer;
-    boolean apasatServoManutaTransfer = false;
-    double pozitieServoManutaTransfer = 0.4;
-    boolean apasatTransferReverse = false;
-    DistanceSensor senzorDistantaFata;
-    double distanta;
+    private List<LynxModule> hubs;
+    private IMU imu;
+    private VoltageSensor batteryVoltage;
+    private DistanceSensor senzorDistantaFata;
+
+    // Motors/servos wrapped with a write cache: a command is only sent to the hub
+    // when the value actually changes. Every hub write costs ~1-2 ms of loop time.
+    private CachedMotor outtakeMotor, fataTransfer, spateTransfer;
+    private CachedServo unghiServo, servoRampa, servoManutaTransfer;
+
+    // ======================= STATE =======================
+    private double velocityOuttake = 0;
+    private TransferMode transferMode = TransferMode.OFF;
+    private boolean rampaAlt = false;
+    private boolean manutaAlt = false;
+    private double voltage = REFERENCE_VOLTAGE;
+    private double distanta = Double.NaN;
+
+    // Previous button states for edge detection
+    private boolean lastRB, lastLB, lastY, lastA, lastX, lastB, lastOptions;
+
+    private final ElapsedTime voltageTimer = new ElapsedTime();
+    private final ElapsedTime loopTimer = new ElapsedTime();
 
     // For debugging: what field-centric actually sends to the drive
-    double lastNewForward = 0, lastNewRight = 0;
+    private double lastNewForward = 0, lastNewRight = 0;
 
     @Override
     public void init() {
-        outtakeMotor = hardwareMap.dcMotor.get("outtake");
-        outtakeMotor.setMode(DcMotor.RunMode.RUN_WITHOUT_ENCODER);
-        outtakeMotor.setZeroPowerBehavior(DcMotor.ZeroPowerBehavior.BRAKE);
-        UnghiServo = hardwareMap.servo.get("Unghi_Servo");
-        UnghiServo.setPosition(positionUnghiServo);
+        // BULK READS: all encoder/velocity/digital/analog reads of a hub come from one
+        // command per loop instead of one command per read.
+        hubs = hardwareMap.getAll(LynxModule.class);
+        for (LynxModule hub : hubs) {
+            hub.setBulkCachingMode(LynxModule.BulkCachingMode.MANUAL);
+        }
+
         drive.init(hardwareMap);
+
+        DcMotor outtake = hardwareMap.dcMotor.get("outtake");
+        outtake.setMode(DcMotor.RunMode.RUN_WITHOUT_ENCODER);
+        outtake.setZeroPowerBehavior(DcMotor.ZeroPowerBehavior.BRAKE);
+        outtakeMotor = new CachedMotor(outtake);
+
+        DcMotor spate = hardwareMap.dcMotor.get("spate_transfer");
+        spate.setMode(DcMotor.RunMode.RUN_WITHOUT_ENCODER);
+        spate.setZeroPowerBehavior(DcMotor.ZeroPowerBehavior.BRAKE);
+        spate.setDirection(DcMotorSimple.Direction.FORWARD);
+        spateTransfer = new CachedMotor(spate);
+
+        DcMotor fata = hardwareMap.dcMotor.get("fata_transfer");
+        fata.setMode(DcMotor.RunMode.RUN_WITHOUT_ENCODER);
+        fata.setZeroPowerBehavior(DcMotor.ZeroPowerBehavior.BRAKE);
+        fata.setDirection(DcMotorSimple.Direction.REVERSE);
+        fataTransfer = new CachedMotor(fata);
+
+        unghiServo = new CachedServo(hardwareMap.servo.get("Unghi_Servo"));
+        servoRampa = new CachedServo(hardwareMap.servo.get("servoRampa"));
+        servoManutaTransfer = new CachedServo(hardwareMap.servo.get("ServoManutaTransfer"));
+        unghiServo.set(UNGHI_POS);
+        servoRampa.set(RAMPA_START);
+        servoManutaTransfer.set(MANUTA_START);
+
         imu = hardwareMap.get(IMU.class, "imu");
-        RevHubOrientationOnRobot revHubOrientationOnRobot =
-                new RevHubOrientationOnRobot(LOGO_DIR, USB_DIR);
-        imu.initialize(new IMU.Parameters(revHubOrientationOnRobot));
-        spate_transfer = hardwareMap.dcMotor.get("spate_transfer");
-        spate_transfer.setMode(DcMotor.RunMode.RUN_WITHOUT_ENCODER);
-        spate_transfer.setZeroPowerBehavior(DcMotor.ZeroPowerBehavior.BRAKE);
-        fata_transfer = hardwareMap.dcMotor.get("fata_transfer");
-        fata_transfer.setMode(DcMotor.RunMode.RUN_WITHOUT_ENCODER);
-        fata_transfer.setZeroPowerBehavior(DcMotor.ZeroPowerBehavior.BRAKE);
-        fata_transfer.setDirection(DcMotorSimple.Direction.REVERSE);
-        spate_transfer.setDirection(DcMotorSimple.Direction.FORWARD);
-        servoRampa = hardwareMap.servo.get("servoRampa");
-        servoRampa.setPosition(pozitieServoRampa);
-        servoManutaTransfer = hardwareMap.servo.get("ServoManutaTransfer");
-        servoManutaTransfer.setPosition(pozitieServoManutaTransfer);
+        imu.initialize(new IMU.Parameters(new RevHubOrientationOnRobot(LOGO_DIR, USB_DIR)));
+
         batteryVoltage = hardwareMap.voltageSensor.iterator().next();
         senzorDistantaFata = hardwareMap.get(DistanceSensor.class, "senzorDistanta");
     }
@@ -92,134 +131,162 @@ public class PsihoBotFieldView extends OpMode {
     public void start() {
         // Robot must be pointing "forward" when you press Start
         imu.resetYaw();
+        voltageTimer.reset();
+        loopTimer.reset();
     }
 
-    private void driveFieldRelative(double forward, double right, double rotate) {
-        double robotAngle = imu.getRobotYawPitchRollAngles().getYaw(AngleUnit.RADIANS);
-        double theta = Math.atan2(forward, right);
-        double r = Math.hypot(forward, right);
-        theta = AngleUnit.normalizeRadians(theta - robotAngle);
-        double newForward = r * Math.sin(theta);
-        double newRight = r * Math.cos(theta);
+    @Override
+    public void loop() {
+        // Fresh bulk data for this loop (must be done once per loop in MANUAL mode)
+        for (LynxModule hub : hubs) hub.clearBulkCache();
+
+        double loopMs = loopTimer.milliseconds();
+        loopTimer.reset();
+
+        // ---------------- DRIVE ----------------
+        double forward = deadzone(-gamepad1.left_stick_y);
+        double right   = deadzone( gamepad1.left_stick_x);
+        double rotate  = deadzone( gamepad1.right_stick_x);
+
+        // Point the robot "forward", then press Options to zero the heading (once per press)
+        if (gamepad1.options && !lastOptions) imu.resetYaw();
+
+        // IMU is a slow I2C device: read it ONCE per loop and reuse the result
+        YawPitchRollAngles angles = imu.getRobotYawPitchRollAngles();
+        double heading = angles.getYaw(AngleUnit.RADIANS);
+
+        if (gamepad1.right_trigger > 0.5) {
+            drive.drive(forward, right, rotate);                 // robot-centric, for testing
+            lastNewForward = forward;
+            lastNewRight = right;
+        } else {
+            driveFieldRelative(forward, right, rotate, heading); // field-centric
+        }
+
+        // ---------------- OUTTAKE SPEED ----------------
+        if (gamepad1.right_bumper && !lastRB) velocityOuttake += OUTTAKE_STEP;
+        if (gamepad1.left_bumper  && !lastLB) velocityOuttake -= OUTTAKE_STEP;
+        velocityOuttake = clamp(Math.round(velocityOuttake * 20) / 20.0);  // avoid float drift
+
+        // ---------------- TRANSFER ----------------
+        // Each button toggles its own mode; pressing it from another mode switches directly.
+        if (gamepad1.y && !lastY) {
+            transferMode = (transferMode == TransferMode.INTAKE) ? TransferMode.OFF : TransferMode.INTAKE;
+        }
+        if (gamepad1.a && !lastA) {
+            transferMode = (transferMode == TransferMode.REVERSE) ? TransferMode.OFF : TransferMode.REVERSE;
+        }
+
+        // Distance sensor is slow I2C: only read it when it actually matters (during intake).
+        // It only stops the INTAKE, so it never blocks feeding the outtake.
+        if (transferMode == TransferMode.INTAKE) {
+            distanta = senzorDistantaFata.getDistance(DistanceUnit.MM);
+            if (!Double.isNaN(distanta) && distanta < DISTANCE_STOP_MM) {
+                transferMode = TransferMode.OFF;
+            }
+        }
+
+        // ---------------- SERVOS ----------------
+        if (gamepad1.x && !lastX) rampaAlt = !rampaAlt;
+        if (gamepad1.b && !lastB) manutaAlt = !manutaAlt;
+
+        // ---------------- VOLTAGE COMPENSATION ----------------
+        if (voltageTimer.seconds() > VOLTAGE_READ_INTERVAL_S) {
+            double v = batteryVoltage.getVoltage();
+            if (v > 1) voltage = v;
+            voltageTimer.reset();
+        }
+        double outtakePower = clamp(velocityOuttake * REFERENCE_VOLTAGE / voltage);
+
+        // ---------------- WRITE OUTPUTS (only sent if changed) ----------------
+        outtakeMotor.set(outtakePower);
+        fataTransfer.set(transferMode.fata);
+        spateTransfer.set(transferMode.spate);
+        servoRampa.set(rampaAlt ? RAMPA_ALT : RAMPA_START);
+        servoManutaTransfer.set(manutaAlt ? MANUTA_ALT : MANUTA_START);
+        // unghiServo is fixed at UNGHI_POS (set in init)
+
+        // ---------------- SAVE BUTTON STATES ----------------
+        lastRB = gamepad1.right_bumper;
+        lastLB = gamepad1.left_bumper;
+        lastY = gamepad1.y;
+        lastA = gamepad1.a;
+        lastX = gamepad1.x;
+        lastB = gamepad1.b;
+        lastOptions = gamepad1.options;
+
+        // ---------------- TELEMETRY ----------------
+        telemetry.addData("Loop", "%.1f ms (%.0f Hz)", loopMs, loopMs > 0 ? 1000.0 / loopMs : 0);
+        telemetry.addData("Transfer", transferMode);
+        telemetry.addData("Velocity Outtake (setting)", velocityOuttake);
+        telemetry.addData("Outtake power (compensated)", "%.3f", outtakePower);
+        telemetry.addData("Battery voltage", "%.2f", voltage);
+        telemetry.addData("Distanta (mm)", distanta);
+
+        if (DEBUG_TELEMETRY) {
+            telemetry.addData("Yaw", "%.1f", angles.getYaw(AngleUnit.DEGREES));
+            telemetry.addData("Pitch / Roll", "%.1f / %.1f",
+                    angles.getPitch(AngleUnit.DEGREES), angles.getRoll(AngleUnit.DEGREES));
+            telemetry.addData("Stick fwd/right", "%.2f / %.2f", forward, right);
+            telemetry.addData("Rotate", "%.2f", rotate);
+            telemetry.addData("Sent fwd/right", "%.2f / %.2f", lastNewForward, lastNewRight);
+            double[] p = drive.getPowers();
+            telemetry.addData("FL/FR", "%.2f / %.2f", p[0], p[1]);
+            telemetry.addData("BL/BR", "%.2f / %.2f", p[2], p[3]);
+            telemetry.addData("Servo Rampa", rampaAlt ? RAMPA_ALT : RAMPA_START);
+            telemetry.addData("Servo Manuta", manutaAlt ? MANUTA_ALT : MANUTA_START);
+            telemetry.addData("Unghi Servo", UNGHI_POS);
+        }
+        telemetry.update();
+    }
+
+    private void driveFieldRelative(double forward, double right, double rotate, double robotAngle) {
+        // Rotate the stick vector by -heading
+        double cos = Math.cos(-robotAngle);
+        double sin = Math.sin(-robotAngle);
+        double newRight   = right * cos - forward * sin;
+        double newForward = right * sin + forward * cos;
         lastNewForward = newForward;
         lastNewRight = newRight;
         drive.drive(newForward, newRight, rotate);
     }
 
-    @Override
-    public void loop() {
-        double forward = -gamepad1.left_stick_y;
-        double right   =  gamepad1.left_stick_x;
-        double rotate  =  gamepad1.right_stick_x;
+    private static double deadzone(double v) {
+        return Math.abs(v) < STICK_DEADZONE ? 0 : v;
+    }
 
-        // Deadzone: ignore stick drift near center
-        if (Math.abs(rotate)  < 0.08) rotate  = 0;
-        if (Math.abs(forward) < 0.08) forward = 0;
-        if (Math.abs(right)   < 0.08) right   = 0;
+    private static double clamp(double v) {
+        return Math.max(-1.0, Math.min(1.0, v));
+    }
 
-        // Point the robot "forward", then press Options to zero the heading
-        if (gamepad1.options) imu.resetYaw();
+    // ======================= WRITE-CACHING WRAPPERS =======================
+    private static final class CachedMotor {
+        private static final double EPS = 0.005;
+        private final DcMotor motor;
+        private double last = Double.NaN;
 
-        if (gamepad1.right_trigger > 0.5) {
-            drive.drive(forward, right, rotate);          // robot-centric, for testing
-        } else {
-            driveFieldRelative(forward, right, rotate);   // field-centric
+        CachedMotor(DcMotor motor) { this.motor = motor; }
+
+        void set(double power) {
+            boolean mustStop = power == 0 && last != 0;   // always let an exact 0 through
+            if (Double.isNaN(last) || mustStop || Math.abs(power - last) > EPS) {
+                motor.setPower(power);
+                last = power;
+            }
         }
-        //Viteza Outtake
-        if (gamepad1.right_bumper && !lastRightBumper) {
-            velocityOuttake += 0.05;
+    }
+
+    private static final class CachedServo {
+        private final Servo servo;
+        private double last = Double.NaN;
+
+        CachedServo(Servo servo) { this.servo = servo; }
+
+        void set(double position) {
+            if (position != last) {
+                servo.setPosition(position);
+                last = position;
+            }
         }
-        if (gamepad1.left_bumper && !lastLeftBumper) {
-            velocityOuttake -= 0.05;
-        }
-        //Transfer catre Outtake
-
-        distanta = senzorDistantaFata.getDistance(DistanceUnit.MM);
-        // Sensor only stops the normal (intake) transfer, so it doesn't block feeding the outtake.
-        // Remove "&& vitezaTransferFata < 0" if you want it to stop every transfer mode.
-        if (!Double.isNaN(distanta) && distanta < 20 && vitezaTransferFata != 0) {
-            vitezaTransferSpate = 0;
-            vitezaTransferFata = 0;
-        }
-//        positionUnghiServo = Math.max(0, Math.min(1.0, positionUnghiServo));
-        velocityOuttake = Math.max(-1.0, Math.min(1.0, velocityOuttake));
-        velocityOuttake = Math.round(velocityOuttake * 20) / 20.0;   // avoid float drift
-
-
-        // Transfer Normal
-        if (gamepad1.y && !apasatTransfer && vitezaTransferFata == 0 && vitezaTransferSpate == 0) {
-            vitezaTransferFata = -1;
-            vitezaTransferSpate = -1;
-        } else if (gamepad1.y && !apasatTransfer && vitezaTransferFata == -1 && vitezaTransferSpate == -1) {
-            vitezaTransferFata = 0;
-            vitezaTransferSpate = 0;
-        }
-
-        //Transfer Reverse
-        if (gamepad1.a && !apasatTransferReverse && vitezaTransferFata == 0 && vitezaTransferSpate == 0) {
-            vitezaTransferSpate = 1;
-            vitezaTransferFata = 0.5;
-        } else if (gamepad1.a && !apasatTransferReverse && vitezaTransferFata == 0.5 && vitezaTransferSpate == 1) {
-            vitezaTransferFata = 0;
-            vitezaTransferSpate = 0;
-        }
-        apasatTransferReverse = gamepad1.a;
-        apasatTransfer = gamepad1.y;
-
-        // Servo Rampa
-        if (gamepad1.x && !apasatServoRampa && pozitieServoRampa == 0.4) {
-            pozitieServoRampa = 0.2;
-        } else if (gamepad1.x && !apasatServoRampa && pozitieServoRampa == 0.2) {
-            pozitieServoRampa = 0.4;
-        }
-        apasatServoRampa = gamepad1.x;
-
-
-        // Servo Manuta Transfer
-        if (gamepad1.b && !apasatServoManutaTransfer && pozitieServoManutaTransfer == 0.4)
-            pozitieServoManutaTransfer = 0.2;
-        else if (gamepad1.b && !apasatServoManutaTransfer && pozitieServoManutaTransfer == 0.2)
-            pozitieServoManutaTransfer = 0.4;
-        apasatServoManutaTransfer = gamepad1.b;
-
-        // Scale outtake power by battery voltage so shots stay consistent as the battery drains
-        double voltage = batteryVoltage.getVoltage();
-        if (voltage < 1) voltage = REFERENCE_VOLTAGE;
-        double outtakePower = velocityOuttake * REFERENCE_VOLTAGE / voltage;
-        outtakePower = Math.max(-1.0, Math.min(1.0, outtakePower));
-
-        servoManutaTransfer.setPosition(pozitieServoManutaTransfer);
-        servoRampa.setPosition(pozitieServoRampa);
-        outtakeMotor.setPower(outtakePower);
-        UnghiServo.setPosition(positionUnghiServo);
-        fata_transfer.setPower(vitezaTransferFata);
-        spate_transfer.setPower(vitezaTransferSpate);
-
-        lastRightBumper = gamepad1.right_bumper;
-        lastLeftBumper = gamepad1.left_bumper;
-        lastDpadUp = gamepad1.dpad_up;
-        lastDpadDown = gamepad1.dpad_down;
-
-        // Drive debugging first, so it's visible at the top
-        YawPitchRollAngles a = imu.getRobotYawPitchRollAngles();
-        telemetry.addData("Distanta", distanta);
-        telemetry.addData("Yaw", a.getYaw(AngleUnit.DEGREES));
-        telemetry.addData("Pitch", a.getPitch(AngleUnit.DEGREES));
-        telemetry.addData("Roll", a.getRoll(AngleUnit.DEGREES));
-        telemetry.addData("Stick fwd/right", "%.2f / %.2f", forward, right);
-        telemetry.addData("Rotate", rotate);
-        telemetry.addData("Sent fwd/right", "%.2f / %.2f", lastNewForward, lastNewRight);
-        double[] p = drive.getPowers();
-        telemetry.addData("FL/FR", "%.2f / %.2f", p[0], p[1]);
-        telemetry.addData("BL/BR", "%.2f / %.2f", p[2], p[3]);
-        telemetry.addData("Pozitie Servo Rampa", pozitieServoRampa);
-        telemetry.addData("Pozitie Servo Manuta Transfer", servoManutaTransfer.getPosition());
-        telemetry.addData("Viteza Transfer Fata", vitezaTransferFata);
-        telemetry.addData("Viteza transfer Spate", vitezaTransferSpate);
-        telemetry.addData("Positie Unghi Servo", positionUnghiServo);
-        telemetry.addData("Velocity Outtake (setting)", velocityOuttake);
-        telemetry.addData("Outtake power (compensated)", outtakePower);
-        telemetry.addData("Battery voltage", voltage);
-        telemetry.update();
     }
 }
