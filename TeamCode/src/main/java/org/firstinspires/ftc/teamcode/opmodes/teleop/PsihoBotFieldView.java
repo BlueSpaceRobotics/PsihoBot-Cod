@@ -9,6 +9,7 @@ import com.qualcomm.robotcore.hardware.DistanceSensor;
 import com.qualcomm.robotcore.hardware.IMU;
 import com.qualcomm.robotcore.hardware.Servo;
 import com.qualcomm.robotcore.hardware.VoltageSensor;
+import com.qualcomm.robotcore.util.ElapsedTime;
 
 import org.firstinspires.ftc.robotcore.external.navigation.AngleUnit;
 import org.firstinspires.ftc.robotcore.external.navigation.YawPitchRollAngles;
@@ -21,6 +22,13 @@ import org.firstinspires.ftc.robotcore.external.navigation.DistanceUnit;
 public class PsihoBotFieldView extends OpMode {
     // The outtake power you set with the bumpers means "power at this voltage".
     static final double REFERENCE_VOLTAGE = 12.0;
+    // How long B runs the transfer into the outtake (seconds)
+    static final double TIMP_TRANSFER_OUTTAKE = 3.5;
+    // A ball closer than this (mm) to a distance sensor counts as "detected"
+    static final double DISTANTA_MINGE = 20;
+    // The front sensor must see a ball this long (seconds, without a break) to stop the transfer.
+    // A ball just rolling past the sensor is shorter than this and is ignored.
+    static final double TIMP_MINGE_FATA = 2.0;
 
     // Control Hub mounting. Hub stands on its edge, USB ports point UP.
     // LOGO = which way the big REV-logo face looks, seen from behind the robot:
@@ -43,11 +51,15 @@ public class PsihoBotFieldView extends OpMode {
     double positionUnghiServo = 0.6;
     private DcMotor spate_transfer;
     private DcMotor fata_transfer;
-    // One pair of variables for the transfer: set here, applied to the motors once at the end of loop()
+    // Normal transfer (Y / A). Set here, applied to the motors once at the end of loop()
     double vitezaTransferFata = 0;
     double vitezaTransferSpate = 0;
+    // Transfer into the outtake (B). Used instead of the ones above while it is running
     double vitezaTransferOuttakeFata = 0;
     double vitezaTransferOuttakeSpate = 0;
+    boolean transferOuttakePornit = false;
+    double pozitieManutaInainte = 0.4;     // servo position before B was pressed
+    ElapsedTime timerTransferOuttake = new ElapsedTime();
     boolean apasatTransfer = false;
     private Servo servoRampa;
     double pozitieServoRampa = 0.2;
@@ -60,6 +72,8 @@ public class PsihoBotFieldView extends OpMode {
     DistanceSensor senzorDistantaSpate;
     double distantaSpate;
     double  distantaFata;
+    boolean mingeFataVazuta = false;       // front sensor currently sees a ball
+    ElapsedTime timerMingeFata = new ElapsedTime();   // how long it has seen it
 
     // For debugging: what field-centric actually sends to the drive
     double lastNewForward = 0, lastNewRight = 0;
@@ -137,53 +151,58 @@ public class PsihoBotFieldView extends OpMode {
         if (gamepad1.left_bumper && !lastLeftBumper) {
             velocityOuttake -= 0.05;
         }
-        //Transfer catre Outtake
-
-        distantaSpate = senzorDistantaSpate.getDistance(DistanceUnit.MM);
-        distantaFata = senzorDistantaFata.getDistance(DistanceUnit.MM);
-        // Sensor only stops the normal (intake) transfer, so it doesn't block feeding the outtake.
-        // Remove "&& vitezaTransferFata < 0" if you want it to stop every transfer mode.
-        if (!Double.isNaN(distantaSpate) && distantaSpate < 20 && vitezaTransferFata != 0) {
-            vitezaTransferSpate = 0;
-            spate_transfer.setPower(vitezaTransferSpate);
-        }
-        if(!Double.isNaN(distantaFata) && distantaFata <20 && vitezaTransferFata != 0){
-            vitezaTransferFata = 0;
-            fata_transfer.setPower(vitezaTransferFata);
-        }
 //        positionUnghiServo = Math.max(0, Math.min(1.0, positionUnghiServo));
         velocityOuttake = Math.max(-1.0, Math.min(1.0, velocityOuttake));
         velocityOuttake = Math.round(velocityOuttake * 20) / 20.0;   // avoid float drift
 
+        // Y and A are ignored while B is feeding the outtake
+        if (!transferOuttakePornit) {
+            // Transfer Normal
+            if (gamepad1.y && !apasatTransfer && vitezaTransferFata == 0 && vitezaTransferSpate == 0) {
+                vitezaTransferFata = -1;
+                vitezaTransferSpate = -1;
+            } else if (gamepad1.y && !apasatTransfer && vitezaTransferFata == -1) {
+                // Only checks fata, so Y also turns it off after the back sensor stopped spate
+                vitezaTransferFata = 0;
+                vitezaTransferSpate = 0;
+            }
 
-        // Transfer Normal
-        if (gamepad1.y && !apasatTransfer && vitezaTransferFata == 0 && vitezaTransferSpate == 0) {
-            vitezaTransferFata = -1;
-            vitezaTransferSpate = -1;
-            fata_transfer.setPower(vitezaTransferFata);
-            spate_transfer.setPower(vitezaTransferSpate);
-        } else if (gamepad1.y && !apasatTransfer && vitezaTransferFata == -1 && vitezaTransferSpate == -1) {
-            vitezaTransferFata = 0;
-            vitezaTransferSpate = 0;
-            fata_transfer.setPower(vitezaTransferFata);
-            spate_transfer.setPower(vitezaTransferSpate);
+            //Transfer Reverse
+            if (gamepad1.a && !apasatTransferReverse && vitezaTransferFata == 0 && vitezaTransferSpate == 0) {
+                vitezaTransferSpate = 1;
+                vitezaTransferFata = 0.5;
+            } else if (gamepad1.a && !apasatTransferReverse && vitezaTransferFata == 0.5 && vitezaTransferSpate == 1) {
+                vitezaTransferFata = 0;
+                vitezaTransferSpate = 0;
+            }
         }
         apasatTransfer = gamepad1.y;
-
-        //Transfer Reverse
-        if (gamepad1.a && !apasatTransferReverse && vitezaTransferFata == 0 && vitezaTransferSpate == 0) {
-            vitezaTransferSpate = 1;
-            vitezaTransferFata = 0.5;
-            fata_transfer.setPower(vitezaTransferFata);
-            spate_transfer.setPower(vitezaTransferSpate);
-        } else if (gamepad1.a && !apasatTransferReverse && vitezaTransferFata == 0.5 && vitezaTransferSpate == 1) {
-            vitezaTransferFata = 0;
-            vitezaTransferSpate = 0;
-            fata_transfer.setPower(vitezaTransferFata);
-            spate_transfer.setPower(vitezaTransferSpate);
-        }
         apasatTransferReverse = gamepad1.a;
 
+        // Distance sensors: only during the normal transfer (Y), so they never block reverse or B
+        distantaSpate = senzorDistantaSpate.getDistance(DistanceUnit.MM);
+        distantaFata = senzorDistantaFata.getDistance(DistanceUnit.MM);
+        if (vitezaTransferFata == -1) {
+            // Ball at the back -> stop only spate_transfer, fata keeps pulling balls in
+            if (!Double.isNaN(distantaSpate) && distantaSpate < DISTANTA_MINGE) {
+                vitezaTransferSpate = 0;
+            }
+            // Ball at the front for TIMP_MINGE_FATA seconds -> transfer is full, stop everything
+            if (!Double.isNaN(distantaFata) && distantaFata < DISTANTA_MINGE) {
+                if (!mingeFataVazuta) {
+                    mingeFataVazuta = true;            // just appeared: start counting
+                    timerMingeFata.reset();
+                } else if (timerMingeFata.seconds() >= TIMP_MINGE_FATA) {
+                    vitezaTransferFata = 0;
+                    vitezaTransferSpate = 0;
+                    mingeFataVazuta = false;
+                }
+            } else {
+                mingeFataVazuta = false;               // ball gone: it was just passing by
+            }
+        } else {
+            mingeFataVazuta = false;                   // transfer not running: start fresh next time
+        }
 
         // Servo Rampa
         if (gamepad1.x && !apasatServoRampa && pozitieServoRampa == 0.4) {
@@ -194,14 +213,30 @@ public class PsihoBotFieldView extends OpMode {
         apasatServoRampa = gamepad1.x;
 
 
-        // Servo Manuta Transfer
-        if (gamepad1.b && !apasatServoManutaTransfer && pozitieServoManutaTransfer == 0.4) {
-            pozitieServoManutaTransfer = 0.2;
-        }
-        else if (gamepad1.b && !apasatServoManutaTransfer && pozitieServoManutaTransfer == 0.2){
-            pozitieServoManutaTransfer = 0.4;
+        // B: move Servo Manuta Transfer, run the transfer into the outtake for a few seconds,
+        // then put the servo back and stop the transfer
+        if (gamepad1.b && !apasatServoManutaTransfer && !transferOuttakePornit) {
+            pozitieManutaInainte = pozitieServoManutaTransfer;
+            if (pozitieServoManutaTransfer == 0.4) {
+                pozitieServoManutaTransfer = 0.2;
+            } else {
+                pozitieServoManutaTransfer = 0.4;
             }
+            vitezaTransferFata = 0;            // normal transfer off, so it doesn't restart afterwards
+            vitezaTransferSpate = 0;
+            vitezaTransferOuttakeFata = -1;
+            vitezaTransferOuttakeSpate = -1;
+            transferOuttakePornit = true;
+            timerTransferOuttake.reset();
+        }
         apasatServoManutaTransfer = gamepad1.b;
+
+        if (transferOuttakePornit && timerTransferOuttake.seconds() >= TIMP_TRANSFER_OUTTAKE) {
+            pozitieServoManutaTransfer = pozitieManutaInainte;
+            vitezaTransferOuttakeFata = 0;
+            vitezaTransferOuttakeSpate = 0;
+            transferOuttakePornit = false;
+        }
 
         // Scale outtake power by battery voltage so shots stay consistent as the battery drains
         double voltage = batteryVoltage.getVoltage();
@@ -213,6 +248,14 @@ public class PsihoBotFieldView extends OpMode {
         servoRampa.setPosition(pozitieServoRampa);
         outtakeMotor.setPower(outtakePower);
         UnghiServo.setPosition(positionUnghiServo);
+        // Transfer motors are set in ONE place: B speeds while feeding, normal speeds otherwise
+        if (transferOuttakePornit) {
+            fata_transfer.setPower(vitezaTransferOuttakeFata);
+            spate_transfer.setPower(vitezaTransferOuttakeSpate);
+        } else {
+            fata_transfer.setPower(vitezaTransferFata);
+            spate_transfer.setPower(vitezaTransferSpate);
+        }
 
         lastRightBumper = gamepad1.right_bumper;
         lastLeftBumper = gamepad1.left_bumper;
@@ -223,6 +266,10 @@ public class PsihoBotFieldView extends OpMode {
         YawPitchRollAngles a = imu.getRobotYawPitchRollAngles();
         telemetry.addData("DistantaSpate", distantaSpate);
         telemetry.addData("DistantaFata", distantaFata);
+        telemetry.addData("Minge fata (s)", mingeFataVazuta ? timerMingeFata.seconds() : 0);
+        telemetry.addData("Transfer Outtake (B)", transferOuttakePornit
+                ? String.format("%.1f s ramase", TIMP_TRANSFER_OUTTAKE - timerTransferOuttake.seconds())
+                : "oprit");
         telemetry.addData("Yaw", a.getYaw(AngleUnit.DEGREES));
         telemetry.addData("Pitch", a.getPitch(AngleUnit.DEGREES));
         telemetry.addData("Roll", a.getRoll(AngleUnit.DEGREES));
