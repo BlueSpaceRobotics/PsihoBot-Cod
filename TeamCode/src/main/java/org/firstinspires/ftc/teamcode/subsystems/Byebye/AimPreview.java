@@ -30,7 +30,7 @@ public class AimPreview extends OpMode {
         double d = vision.goalDistanceIn;
         double error = vision.goalVisible ? vision.goalTxFiltered - ByebyeConfig.AIM_OFFSET_DEG : Double.NaN;
         double cmd = preview.update(System.nanoTime() / 1000000L, vision.goalVisible && !gamepad2.left_bumper, error * ByebyeConfig.TURRET_SIGN);
-        telemetry.addData("Simulation only", "X blue / B red / auto / pad2 LB pauses");
+        telemetry.addData("Simulation only", "Square blue / Circle red / auto / pad2 L1 pauses");
         telemetry.addData("Alliance / selected ID (-1 = group)", "%s / %d", vision.getAlliance(), vision.selectedId());
         telemetry.addData("Visible IDs", vision.idsSeen);
         telemetry.addData("Frame age ms (-1 unavailable)", vision.staleness);
@@ -44,7 +44,7 @@ public class AimPreview extends OpMode {
         } else telemetry.addLine("No usable shot range");
         if (wheel != null) {
             if (gamepad1.a) startTicks = wheel.getCurrentPosition();
-            telemetry.addData("Encoder delta (A zero)", wheel.getCurrentPosition() - startTicks);
+            telemetry.addData("Encoder delta (Cross zero)", wheel.getCurrentPosition() - startTicks);
         }
     }
 

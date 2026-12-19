@@ -6,6 +6,7 @@ import com.qualcomm.robotcore.hardware.HardwareMap;
 import org.firstinspires.ftc.robotcore.external.navigation.AngleUnit;
 import org.firstinspires.ftc.robotcore.external.navigation.DistanceUnit;
 import org.firstinspires.ftc.robotcore.external.navigation.Pose2D;
+import org.firstinspires.ftc.robotcore.external.navigation.UnnormalizedAngleUnit;
 
 public class PinpointOdometry {
     static final String DEVICE_NAME = "pinpoint";
@@ -57,6 +58,12 @@ public class PinpointOdometry {
 
     public double vx() { return ready() ? pinpoint.getVelX(DistanceUnit.CM) : Double.NaN; }
     public double vy() { return ready() ? pinpoint.getVelY(DistanceUnit.CM) : Double.NaN; }
+    public double speedInPerSec() {
+        return ready() ? Math.hypot(pinpoint.getVelX(DistanceUnit.INCH), pinpoint.getVelY(DistanceUnit.INCH)) : Double.NaN;
+    }
+    public double omegaDegPerSec() {
+        return ready() ? pinpoint.getHeadingVelocity(UnnormalizedAngleUnit.DEGREES) : Double.NaN;
+    }
 
     public double getX() { return x; }
     public double getY() { return y; }

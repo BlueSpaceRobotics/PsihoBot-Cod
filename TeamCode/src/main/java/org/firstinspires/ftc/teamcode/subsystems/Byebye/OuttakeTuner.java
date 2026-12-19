@@ -13,13 +13,13 @@ import java.util.List;
 /**
  * Flywheel tuning workflow (stand clear of the flywheel, it WILL spin up):
  *
- *  1. A  = auto-characterize: sweeps power 30%..100%, fits  power = kS + kV * rpm.
- *     Y  = apply the measured kV/kS to the controller.
- *  2. X  = step test at the test RPM: reports rise time, overshoot, settling time, steady error.
- *     Back/Share = hold the test RPM continuously (watch Target vs Actual, tap a shot-feed to see recovery).
+ *  1. Cross  = auto-characterize: sweeps power 30%..100%, fits  power = kS + kV * rpm.
+ *     Triangle  = apply the measured kV/kS to the controller.
+ *  2. Square  = step test at the test RPM: reports rise time, overshoot, settling time, steady error.
+ *     Create = hold the test RPM continuously (watch Target vs Actual, tap a shot-feed to see recovery).
  *  3. D-pad left/right = pick a gain, D-pad up/down = +10% / -10%. Repeat step 2.
  *     Order that works: kV (from step 1) -> kP until fast without oscillating -> kD only if it rings -> kI last, tiny.
- *  4. Bumpers change the test RPM by 100.  B = stop everything.
+ *  4. L1/R1 change the test RPM by 100.  Circle = stop everything.
  *
  * When happy, copy the printed gains into ByebyeConfig.FLYWHEEL_*.
  */
@@ -280,7 +280,7 @@ public class OuttakeTuner extends OpMode {
 
     private void sendTelemetry() {
         telemetry.addData("Mode", mode);
-        telemetry.addData("Test RPM (bumpers +/-100)", "%.0f", testRpm);
+        telemetry.addData("Test RPM (L1/R1 +/-100)", "%.0f", testRpm);
         telemetry.addData("Target / Actual RPM", "%.0f / %.0f", fly.getTargetRpm(), fly.getMeasuredRpm());
         telemetry.addData("Error RPM", "%.0f", fly.getTargetRpm() - fly.getMeasuredRpm());
         telemetry.addData("Power / Battery", "%.2f / %.2fV", fly.getPower(), voltage);
@@ -293,10 +293,10 @@ public class OuttakeTuner extends OpMode {
         }
 
         if (mode == Mode.CHARACTERIZE) {
-            telemetry.addData("Characterizing", "step %d / %d  (B aborts)", charIndex + 1, CHAR_POWERS.length);
+            telemetry.addData("Characterizing", "step %d / %d  (Circle aborts)", charIndex + 1, CHAR_POWERS.length);
         }
         if (charValid) {
-            telemetry.addData("Measured kV / kS", "%.7f / %.4f   (Y = apply)", charKv, charKs);
+            telemetry.addData("Measured kV / kS", "%.7f / %.4f   (Triangle = apply)", charKv, charKs);
         }
         if (stepDone) {
             telemetry.addData("Step: rise 10-90% (ms)", "%.0f", riseMs);
@@ -304,7 +304,7 @@ public class OuttakeTuner extends OpMode {
             telemetry.addData("Step: settle within 3% (ms)", "%.0f", settleMs);
             telemetry.addData("Step: steady-state error (rpm)", "%.1f", steadyErrRpm);
         }
-        telemetry.addLine("A=characterize  X=step test  Back=hold  B=stop");
+        telemetry.addLine("Cross=characterize  Square=step test  Create=hold  Circle=stop");
         telemetry.update();
     }
 }

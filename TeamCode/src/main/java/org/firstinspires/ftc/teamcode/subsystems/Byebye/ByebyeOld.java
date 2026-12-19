@@ -4,12 +4,14 @@ import com.qualcomm.hardware.lynx.LynxModule;
 import com.qualcomm.hardware.rev.RevHubOrientationOnRobot;
 import com.qualcomm.robotcore.eventloop.opmode.OpMode;
 import com.qualcomm.robotcore.eventloop.opmode.TeleOp;
+import com.qualcomm.robotcore.hardware.CRServo;
 import com.qualcomm.robotcore.hardware.DcMotor;
 import com.qualcomm.robotcore.hardware.DcMotorEx;
 import com.qualcomm.robotcore.hardware.DcMotorSimple;
 import com.qualcomm.robotcore.hardware.DistanceSensor;
 import com.qualcomm.robotcore.hardware.IMU;
 import com.qualcomm.robotcore.hardware.Servo;
+import com.qualcomm.robotcore.hardware.ServoImplEx;
 import com.qualcomm.robotcore.hardware.VoltageSensor;
 import com.qualcomm.robotcore.util.ElapsedTime;
 import com.qualcomm.robotcore.util.Range;
@@ -39,7 +41,7 @@ public class ByebyeOld extends OpMode {
     static final double TRIGGER_THRESHOLD = 0.5;
     static final double DRIVE_EXPO = 1.5;        // 1.0 = linear, higher = finer control at low stick
     static final double TURN_EXPO = 1.5;
-    static final double SLOW_MODE_SCALE = 0.4;   // hold gamepad1 left trigger
+    static final double SLOW_MODE_SCALE = 0.4;   // hold gamepad1 L2
 
     // --- Heading hold (off by default; toggle with gamepad1 touchpad)
     static final boolean HEADING_HOLD_DEFAULT = false;
@@ -66,11 +68,15 @@ public class ByebyeOld extends OpMode {
     static final double REVERSE_FRONT = 0.5, REVERSE_BACK = 1.0;
     static final double SENSOR_STOP_MM = 20;
     static final int SENSOR_CONFIRM_READS = 2;     // consecutive close reads before stopping
+    static final long DISTANCE_READ_MS = 40;       // 25 Hz while intaking (matches REV 2M update rate)
+    static final long INIT_DISTANCE_READ_MS = 250;
+    static final long TURRET_WATCHDOG_MS = 2000;
+    static final double MOTOR_POWER_EPS = 0.004;
 
-    // --- Servos
-    static final double RAMP_POS_A = 0.2, RAMP_POS_B = 0.4;      // starts at A
+    // --- Servos (RAMP_POS_A / RAMP_POS_B come from ByebyeConfig for live Panels tuning)
     static final double MANUTA_POS_A = 0.4, MANUTA_POS_B = 0.2;  // starts at A
     static final double ANGLE_START = 0.6, ANGLE_STEP = 0.02, ANGLE_MIN = 0.0, ANGLE_MAX = 1.0;
+    static final double TURRET_STEP = 0.05;
 
     // =====================================================================
     //  STATE
@@ -93,12 +99,14 @@ public class ByebyeOld extends OpMode {
     private final ButtonEdge headingHoldButton = new ButtonEdge();
     private final ButtonEdge rightBumperButton = new ButtonEdge();
     private final ButtonEdge leftBumperButton = new ButtonEdge();
-    private final ButtonEdge transferButton = new ButtonEdge();       // Y
-    private final ButtonEdge transferReverseButton = new ButtonEdge(); // A
-    private final ButtonEdge rampaButton = new ButtonEdge();          // X
-    private final ButtonEdge manutaButton = new ButtonEdge();         // B
+    private final ButtonEdge transferButton = new ButtonEdge();       // Cross
+    private final ButtonEdge transferReverseButton = new ButtonEdge(); // Triangle
+    private final ButtonEdge rampaButton = new ButtonEdge();          // Square
+    private final ButtonEdge manutaButton = new ButtonEdge();         // Circle
     private final ButtonEdge unghiUpButton = new ButtonEdge();        // D-pad up
     private final ButtonEdge unghiDownButton = new ButtonEdge();      // D-pad down
+    private final ButtonEdge turretLeftButton = new ButtonEdge();     // D-pad left
+    private final ButtonEdge turretRightButton = new ButtonEdge();    // D-pad right
 
     private final MecanumDrivePetru drive = new MecanumDrivePetru();
     private List<LynxModule> hubs;
@@ -111,11 +119,21 @@ public class ByebyeOld extends OpMode {
     private Servo UnghiServo;
     private Servo servoRampa;
     private Servo servoManutaTransfer;
+    private Servo leftGearbox, rightGearbox;
+    private boolean turretLockedForward = false;
+    private final ElapsedTime turretHoldTimer = new ElapsedTime();
+    private double lastTurretPos = Double.NaN;
+    private String turretDiag = "not initialized";
     private DistanceSensor senzorDistantaFata;
 
     private final ElapsedTime loopTimer = new ElapsedTime();
     private final ElapsedTime voltageTimer = new ElapsedTime();
     private final ElapsedTime turnReleaseTimer = new ElapsedTime();
+    private final ElapsedTime distanceTimer = new ElapsedTime();
+    private double maxLoopMs = 0;
+    private double lastOuttakeSent = Double.NaN;
+    private double lastTransferFrontSent = Double.NaN;
+    private double lastTransferBackSent = Double.NaN;
 
     // Drive
     private double heading = 0;                 // radians, read once per loop
@@ -142,7 +160,7 @@ public class ByebyeOld extends OpMode {
     // Servos
     private boolean rampaToggled = false;
     private boolean manutaToggled = false;
-    private double pozitieServoRampa = RAMP_POS_A;
+    private double pozitieServoRampa = ByebyeConfig.RAMP_POS_A;
     private double pozitieServoManutaTransfer = MANUTA_POS_A;
     private double positionUnghiServo = ANGLE_START;
 
@@ -176,21 +194,42 @@ public class ByebyeOld extends OpMode {
         fata_transfer.setZeroPowerBehavior(DcMotor.ZeroPowerBehavior.BRAKE);
         fata_transfer.setDirection(DcMotorSimple.Direction.REVERSE);
 
-        UnghiServo = hardwareMap.servo.get("Unghi_Servo");
-        UnghiServo.setPosition(positionUnghiServo);
+        UnghiServo = hardwareMap.tryGet(Servo.class, "Unghi_Servo");
+        if (UnghiServo != null) {
+            if (ByebyeConfig.ENABLE_UNGHI_SERVO) {
+                UnghiServo.setPosition(positionUnghiServo);
+            } else if (UnghiServo instanceof ServoImplEx) {
+                ((ServoImplEx) UnghiServo).setPwmDisable();
+            }
+        }
         servoRampa = hardwareMap.servo.get("servoRampa");
+        pozitieServoRampa = ByebyeConfig.RAMP_POS_A;
         servoRampa.setPosition(pozitieServoRampa);
         servoManutaTransfer = hardwareMap.servo.get("ServoManutaTransfer");
         servoManutaTransfer.setPosition(pozitieServoManutaTransfer);
 
-        senzorDistantaFata = hardwareMap.get(DistanceSensor.class, "senzorDistanta");
+        leftGearbox = hardwareMap.tryGet(Servo.class, ByebyeConfig.LEFT_GEARBOX);
+        rightGearbox = hardwareMap.tryGet(Servo.class, ByebyeConfig.RIGHT_GEARBOX);
+        boolean distinctServos = leftGearbox != null && rightGearbox != null && leftGearbox != rightGearbox
+                && !(leftGearbox.getController() == rightGearbox.getController()
+                     && leftGearbox.getPortNumber() == rightGearbox.getPortNumber())
+                && leftGearbox != UnghiServo && leftGearbox != servoRampa && leftGearbox != servoManutaTransfer
+                && rightGearbox != UnghiServo && rightGearbox != servoRampa && rightGearbox != servoManutaTransfer;
+        if (distinctServos) {
+            turretLockedForward = true;
+            holdTurretStraight(ByebyeConfig.OLD_TURRET_FORWARD_POS);
+        } else {
+            turretLockedForward = false;
+            turretDiag = buildTurretDiag();
+        }
+
+        senzorDistantaFata = hardwareMap.tryGet(DistanceSensor.class, "senzorDistanta");
         batteryVoltage = hardwareMap.voltageSensor.iterator().next();
 
         imu = hardwareMap.get(IMU.class, "imu");
         imu.initialize(new IMU.Parameters(new RevHubOrientationOnRobot(LOGO_DIR, USB_DIR)));
 
-        double v = batteryVoltage.getVoltage();
-        if (v > 1) voltage = v;
+        voltage = ByebyeConfig.validVoltage(batteryVoltage.getVoltage());
     }
 
     @Override
@@ -199,10 +238,27 @@ public class ByebyeOld extends OpMode {
         updateVoltage();
         YawPitchRollAngles a = imu.getRobotYawPitchRollAngles();
 
+        telemetry.addLine("======== POSITIONS ========");
+        telemetry.addData("🟢 TURRET POS", turretDiag);
+        telemetry.addData("🟡 RAMPA / MANUTA / UNGHI", "RAMPA=%.2f  MANUTA=%.2f  UNGHI=%s",
+                pozitieServoRampa, pozitieServoManutaTransfer,
+                ByebyeConfig.ENABLE_UNGHI_SERVO ? String.format(java.util.Locale.US, "%.2f", positionUnghiServo) : "DISABLED");
+        telemetry.addLine("===========================");
         telemetry.addData("Status", "Ready. Point robot forward, then press START");
+        if (turretLockedForward) {
+            double target = clampTurretPos(ByebyeConfig.OLD_TURRET_FORWARD_POS);
+            if (target != lastTurretPos || turretHoldTimer.milliseconds() >= TURRET_WATCHDOG_MS) {
+                holdTurretStraight(target);
+            }
+        }
+        if (senzorDistantaFata != null && distanceTimer.milliseconds() >= INIT_DISTANCE_READ_MS) {
+            distanta = senzorDistantaFata.getDistance(DistanceUnit.MM);
+            distanceTimer.reset();
+        }
+        telemetry.addData("Outtake turret", turretDiag);
         telemetry.addData("Yaw / Pitch / Roll", "%.1f / %.1f / %.1f",
                 a.getYaw(AngleUnit.DEGREES), a.getPitch(AngleUnit.DEGREES), a.getRoll(AngleUnit.DEGREES));
-        telemetry.addData("Distance sensor (mm)", "%.1f", senzorDistantaFata.getDistance(DistanceUnit.MM));
+        telemetry.addData("Distance sensor (mm)", senzorDistantaFata == null ? "missing" : String.format(java.util.Locale.US, "%.1f", distanta));
         telemetry.addData("Battery (V)", "%.2f", voltage);
         telemetry.update();
     }
@@ -210,10 +266,19 @@ public class ByebyeOld extends OpMode {
     @Override
     public void start() {
         // Robot must be pointing "forward" when you press Start
+        if (turretLockedForward) {
+            holdTurretStraight(ByebyeConfig.OLD_TURRET_FORWARD_POS);
+        }
+        if (!ByebyeConfig.ENABLE_UNGHI_SERVO && UnghiServo instanceof ServoImplEx) {
+            ((ServoImplEx) UnghiServo).setPwmDisable();
+        }
         imu.resetYaw();
         loopTimer.reset();
         voltageTimer.reset();
         turnReleaseTimer.reset();
+        distanceTimer.reset();
+        maxLoopMs = 0;
+        lastOuttakeSent = lastTransferFrontSent = lastTransferBackSent = Double.NaN;
     }
 
     @Override
@@ -224,6 +289,13 @@ public class ByebyeOld extends OpMode {
         YawPitchRollAngles angles = imu.getRobotYawPitchRollAngles();
         heading = angles.getYaw(AngleUnit.RADIANS);
 
+        if (turretLockedForward) {
+            double target = clampTurretPos(ByebyeConfig.OLD_TURRET_FORWARD_POS);
+            if (target != lastTurretPos || turretHoldTimer.milliseconds() >= TURRET_WATCHDOG_MS) {
+                holdTurretStraight(target);
+            }
+        }
+
         updateVoltage();
         handleDrive();
         handleOuttake();
@@ -231,6 +303,48 @@ public class ByebyeOld extends OpMode {
         handleServos();
         applyMotorOutputs();
         sendTelemetry(angles);
+    }
+
+    private static double clampTurretPos(double pos) {
+        double lo = Range.clip(Math.min(ByebyeConfig.TURRET_MIN_POS, ByebyeConfig.TURRET_MAX_POS), 0.0, 1.0);
+        double hi = Range.clip(Math.max(ByebyeConfig.TURRET_MIN_POS, ByebyeConfig.TURRET_MAX_POS), 0.0, 1.0);
+        return Range.clip(pos, lo, hi);
+    }
+
+    private void holdTurretStraight(double pos) {
+        pos = clampTurretPos(pos);
+        leftGearbox.setPosition(pos);
+        rightGearbox.setPosition(pos);
+        if (leftGearbox instanceof ServoImplEx) {
+            ((ServoImplEx) leftGearbox).setPwmEnable();
+        }
+        if (rightGearbox instanceof ServoImplEx) {
+            ((ServoImplEx) rightGearbox).setPwmEnable();
+        }
+        lastTurretPos = pos;
+        turretHoldTimer.reset();
+        turretDiag = String.format(java.util.Locale.US,
+                "STIFF STRAIGHT (%.2f) L:p%d R:p%d",
+                lastTurretPos, leftGearbox.getPortNumber(), rightGearbox.getPortNumber());
+    }
+
+    private String buildTurretDiag() {
+        StringBuilder sb = new StringBuilder("LOCKED: ");
+        if (leftGearbox == null) {
+            sb.append(ByebyeConfig.LEFT_GEARBOX);
+            sb.append(hardwareMap.tryGet(CRServo.class, ByebyeConfig.LEFT_GEARBOX) != null
+                    ? " configured as CRServo, must be Servo!" : " missing");
+        }
+        if (rightGearbox == null) {
+            if (leftGearbox == null) sb.append("; ");
+            sb.append(ByebyeConfig.RIGHT_GEARBOX);
+            sb.append(hardwareMap.tryGet(CRServo.class, ByebyeConfig.RIGHT_GEARBOX) != null
+                    ? " configured as CRServo, must be Servo!" : " missing");
+        }
+        if (leftGearbox != null && rightGearbox != null) {
+            sb.append("duplicate/shared servo port");
+        }
+        return sb.toString();
     }
 
     @Override
@@ -295,7 +409,7 @@ public class ByebyeOld extends OpMode {
                     -HEADING_HOLD_MAX_TURN, HEADING_HOLD_MAX_TURN);
         }
 
-        // Right trigger = momentary robot-centric override (for testing)
+        // R2 = momentary robot-centric override (for testing)
         if (!fieldCentric || gamepad1.right_trigger > TRIGGER_THRESHOLD) {
             sentForward = forward;
             sentRight = right;
@@ -322,8 +436,7 @@ public class ByebyeOld extends OpMode {
     private void updateVoltage() {
         // getVoltage() is its own hub call, so it is throttled
         if (voltageTimer.milliseconds() >= VOLTAGE_READ_MS) {
-            double v = batteryVoltage.getVoltage();
-            if (v > 1) voltage = v;
+            voltage = ByebyeConfig.validVoltage(batteryVoltage.getVoltage());
             voltageTimer.reset();
         }
     }
@@ -333,24 +446,28 @@ public class ByebyeOld extends OpMode {
     // =====================================================================
 
     private void handleTransfer() {
-        if (transferButton.pressed(gamepad1.y)) {
+        if (transferButton.pressed(gamepad1.a)) {
             transferMode = (transferMode == TransferMode.INTAKE) ? TransferMode.OFF : TransferMode.INTAKE;
         }
-        if (transferReverseButton.pressed(gamepad1.a)) {
+        if (transferReverseButton.pressed(gamepad1.y)) {
             transferMode = (transferMode == TransferMode.REVERSE) ? TransferMode.OFF : TransferMode.REVERSE;
         }
 
-        // The distance sensor is an I2C read, so it is only polled while intaking.
-        // It never interferes with REVERSE (feeding the outtake).
-        if (transferMode == TransferMode.INTAKE) {
-            distanta = senzorDistantaFata.getDistance(DistanceUnit.MM);
-            if (!Double.isNaN(distanta) && distanta < SENSOR_STOP_MM) {
-                if (++closeReads >= SENSOR_CONFIRM_READS) {
-                    transferMode = TransferMode.OFF;
+        // The distance sensor is an I2C read, so it is throttled to 25 Hz and only polled while intaking.
+        // It never interferes with REVERSE (feeding the outtake), and ignores bogus 0/NaN I2C glitches.
+        if (transferMode == TransferMode.INTAKE && senzorDistantaFata != null) {
+            if (distanceTimer.milliseconds() >= DISTANCE_READ_MS) {
+                distanta = senzorDistantaFata.getDistance(DistanceUnit.MM);
+                distanceTimer.reset();
+                if (Double.isFinite(distanta) && distanta > 1.0 && distanta < SENSOR_STOP_MM) {
+                    if (++closeReads >= SENSOR_CONFIRM_READS) {
+                        transferMode = TransferMode.OFF;
+                        closeReads = 0;
+                        gamepad1.rumble(120);
+                    }
+                } else {
                     closeReads = 0;
                 }
-            } else {
-                closeReads = 0;
             }
         } else {
             closeReads = 0;
@@ -378,7 +495,7 @@ public class ByebyeOld extends OpMode {
     private void handleServos() {
         if (rampaButton.pressed(gamepad1.x)) {
             rampaToggled = !rampaToggled;
-            pozitieServoRampa = rampaToggled ? RAMP_POS_B : RAMP_POS_A;
+            pozitieServoRampa = rampaToggled ? ByebyeConfig.RAMP_POS_B : ByebyeConfig.RAMP_POS_A;
             servoRampa.setPosition(pozitieServoRampa);
         }
         if (manutaButton.pressed(gamepad1.b)) {
@@ -387,13 +504,35 @@ public class ByebyeOld extends OpMode {
             servoManutaTransfer.setPosition(pozitieServoManutaTransfer);
         }
 
-        boolean up = unghiUpButton.pressed(gamepad1.dpad_up);
-        boolean down = unghiDownButton.pressed(gamepad1.dpad_down);
-        if (up || down) {
-            if (up) positionUnghiServo += ANGLE_STEP;
-            if (down) positionUnghiServo -= ANGLE_STEP;
-            positionUnghiServo = Range.clip(positionUnghiServo, ANGLE_MIN, ANGLE_MAX);
-            UnghiServo.setPosition(positionUnghiServo);
+        if (ByebyeConfig.ENABLE_UNGHI_SERVO && UnghiServo != null) {
+            boolean up = unghiUpButton.pressed(gamepad1.dpad_up);
+            boolean down = unghiDownButton.pressed(gamepad1.dpad_down);
+            if (up || down) {
+                if (up) positionUnghiServo += ANGLE_STEP;
+                if (down) positionUnghiServo -= ANGLE_STEP;
+                positionUnghiServo = Range.clip(positionUnghiServo, ANGLE_MIN, ANGLE_MAX);
+                UnghiServo.setPosition(positionUnghiServo);
+            }
+        } else {
+            boolean up = unghiUpButton.pressed(gamepad1.dpad_up);
+            boolean down = unghiDownButton.pressed(gamepad1.dpad_down);
+            if (up || down) {
+                if (up) pozitieServoRampa += 0.05;
+                if (down) pozitieServoRampa -= 0.05;
+                pozitieServoRampa = Range.clip(pozitieServoRampa, 0.0, 1.0);
+                servoRampa.setPosition(pozitieServoRampa);
+            }
+        }
+
+        if (turretLockedForward) {
+            if (turretLeftButton.pressed(gamepad1.dpad_left)) {
+                ByebyeConfig.OLD_TURRET_FORWARD_POS = clampTurretPos(ByebyeConfig.OLD_TURRET_FORWARD_POS - TURRET_STEP);
+                holdTurretStraight(ByebyeConfig.OLD_TURRET_FORWARD_POS);
+            }
+            if (turretRightButton.pressed(gamepad1.dpad_right)) {
+                ByebyeConfig.OLD_TURRET_FORWARD_POS = clampTurretPos(ByebyeConfig.OLD_TURRET_FORWARD_POS + TURRET_STEP);
+                holdTurretStraight(ByebyeConfig.OLD_TURRET_FORWARD_POS);
+            }
         }
     }
 
@@ -401,18 +540,34 @@ public class ByebyeOld extends OpMode {
     //  OUTPUTS
     // =====================================================================
 
+    private static boolean shouldWrite(double value, double last) {
+        return Double.isNaN(last) || (value == 0.0 && last != 0.0) || Math.abs(value - last) > MOTOR_POWER_EPS;
+    }
+
     private void applyMotorOutputs() {
         if (OUTTAKE_CLOSED_LOOP) {
             double targetRpm = velocityOuttake * OUTTAKE_MAX_RPM;
-            outtakeMotor.setVelocity(targetRpm * OUTTAKE_TICKS_PER_REV / 60.0);
+            if (shouldWrite(targetRpm, lastOuttakeSent)) {
+                outtakeMotor.setVelocity(targetRpm * OUTTAKE_TICKS_PER_REV / 60.0);
+                lastOuttakeSent = targetRpm;
+            }
             outtakePower = velocityOuttake;
         } else {
             // Scale by battery voltage so shots stay consistent as the battery drains
             outtakePower = Range.clip(velocityOuttake * REFERENCE_VOLTAGE / voltage, -1.0, 1.0);
-            outtakeMotor.setPower(outtakePower);
+            if (shouldWrite(outtakePower, lastOuttakeSent)) {
+                outtakeMotor.setPower(outtakePower);
+                lastOuttakeSent = outtakePower;
+            }
         }
-        fata_transfer.setPower(vitezaTransferFata);
-        spate_transfer.setPower(vitezaTransferSpate);
+        if (shouldWrite(vitezaTransferFata, lastTransferFrontSent)) {
+            fata_transfer.setPower(vitezaTransferFata);
+            lastTransferFrontSent = vitezaTransferFata;
+        }
+        if (shouldWrite(vitezaTransferSpate, lastTransferBackSent)) {
+            spate_transfer.setPower(vitezaTransferSpate);
+            lastTransferBackSent = vitezaTransferSpate;
+        }
     }
 
     // =====================================================================
@@ -422,14 +577,22 @@ public class ByebyeOld extends OpMode {
     private void sendTelemetry(YawPitchRollAngles a) {
         double loopMs = loopTimer.milliseconds();
         loopTimer.reset();
+        if (loopMs > maxLoopMs) maxLoopMs = loopMs;
 
         double outtakeRpm = outtakeMotor.getVelocity() * 60.0 / OUTTAKE_TICKS_PER_REV;
 
-        telemetry.addData("Loop (ms)", "%.1f", loopMs);
+        telemetry.addLine("======== POSITIONS ========");
+        telemetry.addData("🟢 TURRET POS", turretDiag);
+        telemetry.addData("🟡 RAMPA / MANUTA / UNGHI", "RAMPA=%.2f  MANUTA=%.2f  UNGHI=%s",
+                pozitieServoRampa, pozitieServoManutaTransfer,
+                ByebyeConfig.ENABLE_UNGHI_SERVO ? String.format(java.util.Locale.US, "%.2f", positionUnghiServo) : "DISABLED");
+        telemetry.addData("🔵 ROBOT YAW (DEG)", "%.1f deg", a.getYaw(AngleUnit.DEGREES));
+        telemetry.addLine("===========================");
+        telemetry.addData("Loop / max (ms)", "%.1f / %.1f", loopMs, maxLoopMs);
         telemetry.addData("Battery (V)", "%.2f", voltage);
         telemetry.addData("Drive mode", (fieldCentric ? "FIELD-CENTRIC" : "ROBOT-CENTRIC") + (slowMode ? " (slow)" : ""));
         telemetry.addData("Heading hold", !headingHoldEnabled ? "disabled"
-                : holdingHeading ? String.format("%.1f deg", Math.toDegrees(heldHeading)) : "armed");
+                : holdingHeading ? String.format(java.util.Locale.US, "%.1f deg", Math.toDegrees(heldHeading)) : "armed");
         telemetry.addData("Yaw / Pitch / Roll", "%.1f / %.1f / %.1f",
                 a.getYaw(AngleUnit.DEGREES), a.getPitch(AngleUnit.DEGREES), a.getRoll(AngleUnit.DEGREES));
         telemetry.addData("Sent fwd/right", "%.2f / %.2f", sentForward, sentRight);
@@ -444,7 +607,11 @@ public class ByebyeOld extends OpMode {
 
         telemetry.addData("Servo Rampa", pozitieServoRampa);
         telemetry.addData("Servo Manuta Transfer", pozitieServoManutaTransfer);
-        telemetry.addData("Unghi Servo", "%.2f", positionUnghiServo);
+        telemetry.addData("Unghi Servo", ByebyeConfig.ENABLE_UNGHI_SERVO
+                ? String.format(java.util.Locale.US, "%.2f", positionUnghiServo)
+                : "DISABLED");
+        telemetry.addData("Outtake turret", turretDiag);
+        telemetry.addLine("PS5: L1/R1 outtake | L2 slow | R2 robot-centric | Square ramp | Circle manuta | Cross intake | Triangle rev | D-pad U/D ramp ±0.05 | D-pad L/R turret ±0.05 | Create field | Options yaw");
         telemetry.update();
     }
 }

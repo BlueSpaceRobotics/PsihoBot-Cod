@@ -19,10 +19,11 @@ import org.firstinspires.ftc.robotcore.external.navigation.AngleUnit;
 import org.firstinspires.ftc.robotcore.external.navigation.DistanceUnit;
 import org.firstinspires.ftc.robotcore.external.navigation.YawPitchRollAngles;
 import org.firstinspires.ftc.teamcode.subsystems.MecanumDrivePetru;
+import org.firstinspires.ftc.teamcode.subsystems.turret;
 import org.firstinspires.ftc.teamcode.util.HubEnhancer;
+import org.firstinspires.ftc.teamcode.util.OuttakeUtil;
 
 import java.util.ArrayList;
-import java.util.Arrays;
 import java.util.List;
 import java.util.Locale;
 
@@ -36,9 +37,9 @@ public class ByebyeTeleOp extends OpMode {
     static final RevHubOrientationOnRobot.UsbFacingDirection USB_DIR =
             RevHubOrientationOnRobot.UsbFacingDirection.UP;
 
-    static final int DIST_WINDOW = 5;   // samples in the distance median filter
 
     private enum TransferMode { OFF, INTAKE, REVERSE }
+    private enum TurretMode { AUTO, MANUAL }
 
     private final ButtonEdge resetYawButton = new ButtonEdge();
     private final ButtonEdge fieldCentricButton = new ButtonEdge();
@@ -52,9 +53,6 @@ public class ByebyeTeleOp extends OpMode {
     private final ButtonEdge unghiUpButton = new ButtonEdge();
     private final ButtonEdge unghiDownButton = new ButtonEdge();
     private final ButtonEdge logShotButton = new ButtonEdge();
-    private final ButtonEdge trimUpButton = new ButtonEdge();
-    private final ButtonEdge trimDownButton = new ButtonEdge();
-    private final ButtonEdge trimResetButton = new ButtonEdge();
 
     private final MecanumDrivePetru drive = new MecanumDrivePetru();
     private List<LynxModule> hubs;
@@ -67,7 +65,14 @@ public class ByebyeTeleOp extends OpMode {
     private DcMotorEx outtakeMotor;
     private double shooterAmps = Double.NaN;
     private final ElapsedTime currentTimer = new ElapsedTime();
-    private GoalVision vision;
+    private final BasketAim basket = new BasketAim();
+    private final ButtonEdge up = new ButtonEdge(), down = new ButtonEdge(),
+            left = new ButtonEdge(), right = new ButtonEdge();
+    private String alliance = "BLUE";
+    private boolean allianceChosen = false;
+    private double forwardIn = BLUE_FORWARD_IN, leftIn = BLUE_LEFT_IN;
+    private boolean goalAnchored = false;
+    private double goalX = 0.0, goalY = 0.0;
     private PinpointOdometry odom;
 
     private DcMotor spate_transfer;
@@ -75,9 +80,13 @@ public class ByebyeTeleOp extends OpMode {
     private Servo UnghiServo;
     private Servo servoRampa;
     private Servo servoManutaTransfer;
-    private Servo leftGearbox, rightGearbox;
-    private double[] leftPoses, rightPoses;
-    private TurretTracker tracker;
+    private final turret turretSub = new turret();
+    private final OuttakeUtil outtakeUtil = new OuttakeUtil();
+    private TurretMode turretMode = TurretMode.AUTO;
+    private final ButtonEdge turretLeftButton = new ButtonEdge();
+    private final ButtonEdge turretRightButton = new ButtonEdge();
+    private final ButtonEdge turretAutoButton = new ButtonEdge();
+
     private boolean turretRequested;
     private int trackedId = -1;
     private DistanceSensor senzorDistantaFata;
@@ -86,32 +95,21 @@ public class ByebyeTeleOp extends OpMode {
     private final ElapsedTime voltageTimer = new ElapsedTime();
     private final ElapsedTime turnReleaseTimer = new ElapsedTime();
     private final ElapsedTime spinupTimer = new ElapsedTime();
-    private final ElapsedTime tagLostTimer = new ElapsedTime();
 
     private double heading = 0;
     private boolean fieldCentric = true;
     private boolean headingHoldEnabled = HEADING_HOLD_DEFAULT;
     private boolean holdingHeading = false;
     private double heldHeading = 0;
+    private final PidfController headingPid = new PidfController(HEADING_HOLD_KP, HEADING_HOLD_KI, HEADING_HOLD_KD);
     private boolean slowMode = false;
-    private boolean aimHeld = false;
-    private boolean aimAssisting = false;
-    private boolean aimSettled = false;   // inside the aim deadband (hysteresis latch)
-    private boolean aimLocked = false;    // ready-to-shoot aim latch (hysteresis)
-    private double yawRate = 0;
+    private boolean shooterInhibited = false;
     private double sentForward = 0, sentRight = 0, sentRotate = 0;
 
-    // Vision smoothing
-    private boolean tagRecent = false;    // tag seen now or within TAG_LOST_HOLD_MS
-    private double aimTx = 0;
-    private final double[] distWindow = new double[DIST_WINDOW];
-    private int distCount = 0, distIdx = 0;
+    private double bearingError;
     private double goalDistanceIn = Double.NaN;
 
     private int outtakeLevel = 0;
-    private int trackedCell = -1;
-    private boolean autoActive = false;
-    private double autoPowerTrim = 0, autoRpmTrim = 0;
     private double wantedPower = 0;
     private double spinupPower = 0;
     private double sentPower = 0;
@@ -126,16 +124,6 @@ public class ByebyeTeleOp extends OpMode {
     private double vitezaTransferSpate = 0;
     private double distanta = Double.NaN;
     private final IntakeMonitor intakeMonitor = new IntakeMonitor();
-    public static double TAG_LOST_HOLD_MS = 250;        // chassis braking grace period only
-    public static double ROBOT_AIM_KD = 0.05;           // gyro damping on auto-aim (raise if it wobbles, lower if sluggish)
-    public static double ROBOT_AIM_MIN_TURN = 0.05;     // minimum turn power so the robot actually moves near the target
-    public static double ROBOT_AIM_REENGAGE_DEG = 1.0;  // extra degrees beyond the deadband before aiming restarts
-    public static double READY_AIM_EXIT_DEG = 3.0;      // ready light only drops once aim error exceeds this (> READY_AIM_TOLERANCE_DEG)
-
-    // --- Live shot trim (gamepad 2 dpad up/down, Y resets) ---
-    public static double AUTO_POWER_TRIM_STEP = 0.01;
-    public static double AUTO_RPM_TRIM_STEP = 25;
-
     private boolean rampaToggled = false;
     private boolean manutaToggled = false;
     private double pozitieServoRampa = RAMP_POS_A;
@@ -168,25 +156,23 @@ public class ByebyeTeleOp extends OpMode {
         fata_transfer.setZeroPowerBehavior(DcMotor.ZeroPowerBehavior.BRAKE);
         fata_transfer.setDirection(DcMotorSimple.Direction.REVERSE);
 
-        UnghiServo = hardwareMap.servo.get("Unghi_Servo");
-        UnghiServo.setPosition(positionUnghiServo);
+        UnghiServo = hardwareMap.tryGet(Servo.class, "Unghi_Servo");
+        if (UnghiServo != null) {
+            if (ENABLE_UNGHI_SERVO) {
+                UnghiServo.setPosition(positionUnghiServo);
+            } else {
+                disablePwm(UnghiServo);
+            }
+        }
         servoRampa = hardwareMap.servo.get("servoRampa");
         servoRampa.setPosition(pozitieServoRampa);
         servoManutaTransfer = hardwareMap.servo.get("ServoManutaTransfer");
         servoManutaTransfer.setPosition(pozitieServoManutaTransfer);
         turretRequested = ENABLE_TURRET;
-        if (turretRequested && TurretTracker.calibrated(LEFT_POSES)
-                && TurretTracker.calibrated(RIGHT_POSES) && (TURRET_SIGN == 1 || TURRET_SIGN == -1)) {
-            leftGearbox = hardwareMap.tryGet(Servo.class, LEFT_GEARBOX);
-            rightGearbox = hardwareMap.tryGet(Servo.class, RIGHT_GEARBOX);
-            if (leftGearbox != null && rightGearbox != null && leftGearbox != rightGearbox
-                    && freeServo(leftGearbox) && freeServo(rightGearbox)
-                    && !(leftGearbox.getController() == rightGearbox.getController()
-                         && leftGearbox.getPortNumber() == rightGearbox.getPortNumber())) {
-                leftPoses = LEFT_POSES.clone();
-                rightPoses = RIGHT_POSES.clone();
-                tracker = TurretTracker.smallWindow(TURRET_SIGN);
-            }
+        syncTurretConfig();
+        turret.FORWARD_POS = OLD_TURRET_FORWARD_POS;
+        if (turretRequested) {
+            turretSub.init(hardwareMap);
         }
 
         senzorDistantaFata = hardwareMap.tryGet(DistanceSensor.class, "senzorDistanta");
@@ -195,8 +181,6 @@ public class ByebyeTeleOp extends OpMode {
         imu = hardwareMap.get(IMU.class, "imu");
         imu.initialize(new IMU.Parameters(new RevHubOrientationOnRobot(LOGO_DIR, USB_DIR)));
 
-        vision = new GoalVision(hardwareMap);
-        vision.start();
         odom = new PinpointOdometry(hardwareMap);
 
         double v = batteryVoltage.getVoltage();
@@ -209,18 +193,42 @@ public class ByebyeTeleOp extends OpMode {
         updateVoltage();
         YawPitchRollAngles a = imu.getRobotYawPitchRollAngles();
 
-        if (gamepad1.x) vision.setAlliance(GoalVision.Alliance.BLUE);
-        if (gamepad1.b) vision.setAlliance(GoalVision.Alliance.RED);
-        vision.update();
+        odom.update();
+        if (gamepad1.x && (!"BLUE".equals(alliance) || !allianceChosen)) {
+            alliance = "BLUE"; allianceChosen = true; forwardIn = BLUE_FORWARD_IN; leftIn = BLUE_LEFT_IN;
+        } else if (gamepad1.b && (!"RED".equals(alliance) || !allianceChosen)) {
+            alliance = "RED"; allianceChosen = true; forwardIn = RED_FORWARD_IN; leftIn = RED_LEFT_IN;
+        }
+        if (!USE_FIELD_GOAL_COORDS) {
+            double increment = gamepad1.right_bumper ? 10 : 1;
+            if (up.pressed(gamepad1.dpad_up)) forwardIn += increment;
+            if (down.pressed(gamepad1.dpad_down)) forwardIn -= increment;
+            if (left.pressed(gamepad1.dpad_left)) leftIn += increment;
+            if (right.pressed(gamepad1.dpad_right)) leftIn -= increment;
+        }
         setHubLed(allianceColor());
-
-        telemetry.addData("Status", "Pick alliance (X = BLUE, B = RED), point robot forward, press START");
-        telemetry.addData("Alliance", vision.getAlliance());
-        telemetry.addData("Limelight", !vision.isConnected() ? "MISSING (name it 'limelight')"
-                : vision.goalVisible ? String.format(Locale.US, "CELL %d seen (%d tags), tx %.1f, dist %s",
-                vision.goalCell, vision.goalTagCount, vision.goalTx, distText())
-                : "connected, no " + vision.getAlliance() + " tags");
-        telemetry.addData("Tag IDs seen", vision.idsSeen);
+        syncTurretConfig();
+        if (turretRequested && ENABLE_TURRET && turretSub.isReady()) {
+            turretSub.holdForward();
+            turretSub.update();
+        }
+        telemetry.addLine("======== POSITIONS ========");
+        telemetry.addData("🟢 TURRET POS", turretStatus());
+        telemetry.addData("🟡 RAMPA / MANUTA / UNGHI", "RAMPA=%.2f  MANUTA=%.2f  UNGHI=%s",
+                pozitieServoRampa, pozitieServoManutaTransfer,
+                ENABLE_UNGHI_SERVO ? String.format(Locale.US, "%.2f", positionUnghiServo) : "DISABLED");
+        telemetry.addLine("===========================");
+        telemetry.addData("Alliance Square blue / Circle red",
+                allianceChosen ? alliance : alliance + " (default - Square=BLUE / Circle=RED)");
+        if (USE_FIELD_GOAL_COORDS) {
+            double gx = "BLUE".equals(alliance) ? BLUE_GOAL_X_IN : RED_GOAL_X_IN;
+            double gy = "BLUE".equals(alliance) ? BLUE_GOAL_Y_IN : RED_GOAL_Y_IN;
+            telemetry.addData("Goal mode", "FIELD (%.1f, %.1f in)", gx, gy);
+        } else {
+            telemetry.addData("Basket forward / left (in)", "%.1f / %.1f", forwardIn, leftIn);
+            telemetry.addLine("D-pad adjusts 1 in, R1 + D-pad 10 in. Stay still until READY.");
+            if (Math.hypot(forwardIn, leftIn) < 1) telemetry.addLine("Basket unset - tracking locked");
+        }
         telemetry.addData("Pinpoint", odom.getStatus());
         telemetry.addData("Turela servo", turretStatus());
         telemetry.addData("Yaw / Pitch / Roll", "%.1f / %.1f / %.1f",
@@ -232,16 +240,34 @@ public class ByebyeTeleOp extends OpMode {
 
     @Override
     public void start() {
-        // Alliance selection finishes in init_loop. Require its tag before moving.
-        if (tracker != null && !validTurretTag()) tracker = null;
-        if (tracker != null) writeGearboxes();
+        syncTurretConfig();
+        turret.FORWARD_POS = OLD_TURRET_FORWARD_POS;
+        goalAnchored = false;
+        odom.update();
+        if (odom.ready()) {
+            anchorHive();
+        }
+        if (!ENABLE_UNGHI_SERVO && UnghiServo != null) {
+            disablePwm(UnghiServo);
+        }
         imu.resetYaw();
+        headingPid.reset();
+        turretMode = TurretMode.AUTO;
+        turretLeftButton.pressed(gamepad1.dpad_left);
+        turretRightButton.pressed(gamepad1.dpad_right);
+        turretAutoButton.pressed(gamepad1.right_stick_button);
+        unghiUpButton.pressed(gamepad1.dpad_up);
+        unghiDownButton.pressed(gamepad1.dpad_down);
+        rampaButton.pressed(gamepad1.x);
+        manutaButton.pressed(gamepad1.b);
+        if (turretRequested && ENABLE_TURRET && turretSub.isReady()) {
+            turretSub.holdForward();
+            turretSub.update();
+        }
         loopTimer.reset();
         voltageTimer.reset();
         turnReleaseTimer.reset();
         spinupTimer.reset();
-        tagLostTimer.reset();
-        odom.setPose(START_X, START_Y, Math.toRadians(START_HEADING_DEG));
     }
 
     @Override
@@ -251,9 +277,10 @@ public class ByebyeTeleOp extends OpMode {
         YawPitchRollAngles angles = imu.getRobotYawPitchRollAngles();
         heading = angles.getYaw(AngleUnit.RADIANS);
 
+        long nowMs = System.nanoTime() / 1000000L;
         updateVoltage();
         odom.update();
-        updateVision();
+        updateBasket(nowMs);
         handleDrive();
         handleOuttake();
         handleTransfer();
@@ -267,74 +294,113 @@ public class ByebyeTeleOp extends OpMode {
     public void stop() {
         drive.drive(0, 0, 0);
         flywheel.stop();
-        vision.stop();
         fata_transfer.setPower(0);
         spate_transfer.setPower(0);
         setHubLed(0x00FF00);   // back to the normal green
     }
 
-    private boolean freeServo(Servo servo) {
-        return servo != UnghiServo && servo != servoRampa && servo != servoManutaTransfer;
+    private void syncTurretConfig() {
+        turret.LEFT_NAME = LEFT_GEARBOX;
+        turret.RIGHT_NAME = RIGHT_GEARBOX;
+        turret.MIN_POS = TURRET_MIN_POS;
+        turret.MAX_POS = TURRET_MAX_POS;
+        turret.DIRECTION_SIGN = TURRET_SIGN;
+        turret.MAX_SLEW_DEG_S = PAIRED_RATE_DEG_S;
+        turret.PIVOT_FORWARD_IN = TURRET_OFFSET_FORWARD_IN;
+        turret.PIVOT_LEFT_IN = TURRET_OFFSET_LEFT_IN;
     }
 
-    private boolean validTurretTag() {
-        int first = vision.getAlliance() == GoalVision.Alliance.RED ? 30 : 38;
-        return vision.selectedId() >= first && vision.selectedId() < first + 8;
+    private void anchorHive() {
+        if (!odom.ready()) return;
+        if (USE_FIELD_GOAL_COORDS) {
+            double sx = "BLUE".equals(alliance) ? BLUE_START_X_IN : RED_START_X_IN;
+            double sy = "BLUE".equals(alliance) ? BLUE_START_Y_IN : RED_START_Y_IN;
+            double sh = "BLUE".equals(alliance) ? BLUE_START_HEADING_DEG : RED_START_HEADING_DEG;
+            odom.setPose(sx, sy, Math.toRadians(sh));
+            goalX = "BLUE".equals(alliance) ? BLUE_GOAL_X_IN : RED_GOAL_X_IN;
+            goalY = "BLUE".equals(alliance) ? BLUE_GOAL_Y_IN : RED_GOAL_Y_IN;
+        } else {
+            double sh = "BLUE".equals(alliance) ? BLUE_START_HEADING_DEG : RED_START_HEADING_DEG;
+            odom.setPose(0.0, 0.0, Math.toRadians(sh));
+            double h = odom.getHeading();
+            double c = Math.cos(h), s = Math.sin(h);
+            goalX = odom.getX() + forwardIn * c - leftIn * s;
+            goalY = odom.getY() + forwardIn * s + leftIn * c;
+        }
+        outtakeUtil.GOAL_POSE_X = goalX;
+        outtakeUtil.GOAL_POSE_Y = goalY;
+        goalAnchored = true;
     }
 
-    private void writeGearboxes() {
-        leftGearbox.setPosition(tracker.output(leftPoses));
-        rightGearbox.setPosition(tracker.output(rightPoses));
+    private static double wrapDeg(double deg) {
+        double rad = Math.toRadians(deg);
+        return Math.toDegrees(Math.atan2(Math.sin(rad), Math.cos(rad)));
+    }
+
+    private static void disablePwm(Servo s) {
+        if (s == null) return;
+        try {
+            s.getClass().getMethod("setPwmDisable").invoke(s);
+        } catch (Exception ignored) {
+            // Platform/shim does not expose setPwmDisable()
+        }
     }
 
     private String turretStatus() {
-        if (!turretRequested) return "chassis aim";
-        if (tracker == null || !validTurretTag()) return "locked: check servo, limits, target ID";
-        if (!ENABLE_TURRET || gamepad2.left_bumper || !vision.goalVisible) return "holding";
-        return String.format(Locale.US, "ID %d cmd %.3f error %.1f", vision.selectedId(), tracker.position(), aimTx);
+        if (!turretRequested) return "Preview only - outputs disabled";
+        if (!turretSub.isReady()) return "Locked - " + turretSub.getDiag();
+        if (!ENABLE_TURRET) return "Disabled";
+        return String.format(Locale.US, "%s (%s) pos=%.3f cur=%.1f° tgt=%.1f°",
+                turretMode, basket.status, turretSub.getServoPos(),
+                turretSub.getCurrentAngleDeg(), turretSub.getTargetAngleDeg());
     }
 
-    // Only chassis braking survives a dropout. Shot data requires a live range.
-    private void updateVision() {
-        vision.update();
-        boolean live = vision.goalVisible && (!turretRequested || (tracker != null && validTurretTag()));
-        if (live && (trackedCell != vision.goalCell || trackedId != vision.selectedId())) {
-            distCount = distIdx = 0;
-            goalDistanceIn = Double.NaN;
-            aimSettled = aimLocked = false;
-            trackedCell = vision.goalCell;
-            trackedId = vision.selectedId();
+    private void updateBasket(long nowMs) {
+        syncTurretConfig();
+        outtakeUtil.TURRET_OFFSET_X = TURRET_OFFSET_FORWARD_IN;
+        outtakeUtil.TURRET_OFFSET_Y = TURRET_OFFSET_LEFT_IN;
+
+        if (turretLeftButton.pressed(gamepad1.dpad_left)) {
+            turretMode = TurretMode.MANUAL;
+            turretSub.jogServoPos(-0.05);
         }
-        if (live) tagLostTimer.reset();
-        tagRecent = live || (trackedCell >= 0 && tagLostTimer.milliseconds() < TAG_LOST_HOLD_MS);
-        if (!live || !vision.has3d) {
-            goalDistanceIn = Double.NaN;
-            distCount = distIdx = 0;
-            aimLocked = false;
+        if (turretRightButton.pressed(gamepad1.dpad_right)) {
+            turretMode = TurretMode.MANUAL;
+            turretSub.jogServoPos(0.05);
         }
-        if (live) {
-            aimTx = vision.goalTxFiltered - AIM_OFFSET_DEG;
-            if (!Double.isNaN(vision.goalDistanceIn)) {
-                distWindow[distIdx] = vision.goalDistanceIn;
-                distIdx = (distIdx + 1) % DIST_WINDOW;
-                if (distCount < DIST_WINDOW) distCount++;
-                double med = median(distWindow, distCount);
-                goalDistanceIn = Double.isNaN(goalDistanceIn)
-                        ? med
-                        : goalDistanceIn + DISTANCE_FILTER_ALPHA * (med - goalDistanceIn);
+        if (turretAutoButton.pressed(gamepad1.right_stick_button)) {
+            turretMode = TurretMode.AUTO;
+        }
+
+        if (!goalAnchored && odom.ready()) {
+            anchorHive();
+        }
+
+        if (goalAnchored && odom.ready()) {
+            outtakeUtil.GOAL_POSE_X = goalX;
+            outtakeUtil.GOAL_POSE_Y = goalY;
+            outtakeUtil.update(odom, turretSub);
+            goalDistanceIn = outtakeUtil.getDistanceIn();
+            basket.bearing = outtakeUtil.getTurretAngleDeg();
+            basket.command = turretSub.getCurrentAngleDeg();
+            boolean paused = turretMode != TurretMode.AUTO || gamepad2.left_bumper
+                    || !ENABLE_TURRET || !turretRequested;
+            if (!paused && turretSub.isReady()) {
+                turretSub.setTargetAngle(outtakeUtil.getTurretAngleDeg());
+                basket.status = "Tracking";
+            } else if (paused) {
+                basket.status = turretMode == TurretMode.MANUAL ? "Manual" : "Hold - paused";
+            } else {
+                basket.status = "Locked - " + turretSub.getDiag();
             }
-        } else if (!tagRecent) {
-            goalDistanceIn = Double.NaN;
-            distCount = 0;
-            distIdx = 0;
-            aimTx = 0;
+            bearingError = wrapDeg(outtakeUtil.getTurretAngleDeg() - turretSub.getCurrentAngleDeg());
+        } else {
+            basket.status = "Pinpoint " + odom.getStatus();
         }
-    }
 
-    private static double median(double[] w, int n) {
-        double[] c = Arrays.copyOf(w, n);
-        Arrays.sort(c);
-        return (n % 2 == 1) ? c[n / 2] : 0.5 * (c[n / 2 - 1] + c[n / 2]);
+        if (turretRequested && ENABLE_TURRET && turretSub.isReady()) {
+            turretSub.update();
+        }
     }
 
     private void handleDrive() {
@@ -342,12 +408,13 @@ public class ByebyeTeleOp extends OpMode {
             imu.resetYaw();
             heading = 0;
             holdingHeading = false;
+            headingPid.reset();
             turnReleaseTimer.reset();
         }
         if (fieldCentricButton.pressed(gamepad1.share)) fieldCentric = !fieldCentric;
         if (headingHoldButton.pressed(gamepad1.touchpad)) headingHoldEnabled = !headingHoldEnabled;
 
-        aimHeld = gamepad1.left_trigger > TRIGGER_THRESHOLD;
+        shooterInhibited = gamepad1.left_trigger > TRIGGER_THRESHOLD;
         slowMode = gamepad1.right_trigger > TRIGGER_THRESHOLD;
         double scale = slowMode ? SLOW_MODE_SCALE : 1.0;
 
@@ -370,58 +437,30 @@ public class ByebyeTeleOp extends OpMode {
             rotate = Math.signum(rawTurn) * Math.pow(scaled, TURN_EXPO) * scale;
         }
 
-        // Stays on through brief tag dropouts so heading hold doesn't grab the robot mid-aim.
-        aimAssisting = !turretRequested && aimHeld && tagRecent && !driverTurning;
-        if (tracker != null) {
-            double before = tracker.position();
-            double command = tracker.update(System.nanoTime() / 1000000L,
-                    ENABLE_TURRET && !gamepad2.left_bumper && vision.goalVisible && validTurretTag(), aimTx);
-            if (before != command) writeGearboxes();
-        }
-
-        if (driverTurning || !headingHoldEnabled || aimAssisting) {
+        if (driverTurning || !headingHoldEnabled) {
             holdingHeading = false;
+            headingPid.reset();
             turnReleaseTimer.reset();
         } else if (!holdingHeading && turnReleaseTimer.milliseconds() >= HEADING_HOLD_DELAY_MS) {
             holdingHeading = true;
             heldHeading = heading;
+            headingPid.reset();
         }
         double holdSign = ROTATE_POSITIVE_IS_CLOCKWISE ? -1.0 : 1.0;
-        double aimSign = -holdSign;
+
         if (holdingHeading) {
+            headingPid.kP = HEADING_HOLD_KP;
+            headingPid.kI = HEADING_HOLD_KI;
+            headingPid.kD = HEADING_HOLD_KD;
+            headingPid.outputLimit = HEADING_HOLD_MAX_TURN;
             double error = AngleUnit.normalizeRadians(heldHeading - heading);
-            rotate = Math.abs(error) < Math.toRadians(HEADING_HOLD_DEADBAND_DEG)
-                    ? 0
-                    : Range.clip(holdSign * HEADING_HOLD_KP * error, -HEADING_HOLD_MAX_TURN, HEADING_HOLD_MAX_TURN);
-        }
-        if (aimAssisting) {
-            // Gyro rate is only read while aiming (it's an extra I2C read).
-            yawRate = imu.getRobotAngularVelocity(AngleUnit.RADIANS).zRotationRate;
-            // Damping uses the same sign convention as the aim term, so it works for either
-            // value of ROTATE_POSITIVE_IS_CLOCKWISE.
-            double damping = aimSign * ROBOT_AIM_KD * yawRate;
-
-            if (!vision.goalVisible) {
-                // Tag dropped for a moment: don't chase stale data, just brake.
-                rotate = Range.clip(damping, -ROBOT_AIM_MAX_TURN, ROBOT_AIM_MAX_TURN);
+            if (Math.abs(error) < Math.toRadians(HEADING_HOLD_DEADBAND_DEG)) {
+                rotate = 0;
+                headingPid.reset();
             } else {
-                double absTx = Math.abs(aimTx);
-                if (absTx < ROBOT_AIM_DEADBAND_DEG) aimSettled = true;
-                else if (absTx > ROBOT_AIM_DEADBAND_DEG + ROBOT_AIM_REENGAGE_DEG) aimSettled = false;
-
-                if (aimSettled) {
-                    rotate = 0;
-                } else {
-                    double p = aimSign * ROBOT_AIM_KP * aimTx;
-                    if (Math.abs(p) < ROBOT_AIM_MIN_TURN) p = Math.signum(p) * ROBOT_AIM_MIN_TURN;
-                    rotate = Range.clip(p + damping, -ROBOT_AIM_MAX_TURN, ROBOT_AIM_MAX_TURN);
-                }
+                rotate = Range.clip(holdSign * headingPid.calculate(error, 0.0), -HEADING_HOLD_MAX_TURN, HEADING_HOLD_MAX_TURN);
             }
-        } else {
-            aimSettled = false;
-            yawRate = 0;
         }
-
         if (!fieldCentric || slowMode) {
             sentForward = forward;
             sentRight = right;
@@ -454,30 +493,8 @@ public class ByebyeTeleOp extends OpMode {
         wantedPower = outtakeLevel * OUTTAKE_STEP;
         wantedRpm = outtakeLevel * OUTTAKE_RPM_STEP;
 
-        // Live shot trim on gamepad 2: D-pad up = shoot harder, down = softer, Y = reset.
-        if (trimUpButton.pressed(gamepad2.dpad_up)) {
-            autoPowerTrim += AUTO_POWER_TRIM_STEP;
-            autoRpmTrim += AUTO_RPM_TRIM_STEP;
-        }
-        if (trimDownButton.pressed(gamepad2.dpad_down)) {
-            autoPowerTrim -= AUTO_POWER_TRIM_STEP;
-            autoRpmTrim -= AUTO_RPM_TRIM_STEP;
-        }
-        if (trimResetButton.pressed(gamepad2.y)) {
-            autoPowerTrim = 0;
-            autoRpmTrim = 0;
-        }
-        autoPowerTrim = Range.clip(autoPowerTrim, -0.3, 0.3);
-        autoRpmTrim = Range.clip(autoRpmTrim, -600, 600);
-
-        autoActive = aimHeld && (!turretRequested || (ENABLE_TURRET && !gamepad2.left_bumper && tracker != null && validTurretTag()))
-                && ShotInterpolator.canUse(vision.goalVisible, vision.has3d, aimTx, goalDistanceIn, vision.goalDistanceIn);
-        if (autoActive) {
-            wantedPower = Range.clip(ShotInterpolator.powerFor(goalDistanceIn) + autoPowerTrim, 0, 1);
-            wantedRpm = Math.max(0, ShotInterpolator.rpmFor(goalDistanceIn) + autoRpmTrim);
-            setHood(ShotInterpolator.hoodFor(goalDistanceIn));
-        } else if (aimHeld) {
-            // Never substitute a stored manual preset for a lost target.
+        // Preserve the previous no-vision L2 inhibit. L1/R1 select manual speed.
+        if (shooterInhibited) {
             wantedPower = wantedRpm = 0;
             spinupTimer.reset();
         }
@@ -489,9 +506,9 @@ public class ByebyeTeleOp extends OpMode {
 
         if (logShotButton.pressed(gamepad2.x)) {
             telemetry.log().add(String.format(Locale.US,
-                    "SHOT d=%.1f power=%.2f trim=%+.2f rpm=%.0f hood=%.2f volt=%.2f tx=%.1f",
-                    goalDistanceIn, wantedPower, autoPowerTrim, flywheel.getMeasuredRpm(),
-                    positionUnghiServo, voltage, aimTx));
+                    "SHOT d=%.1f power=%.2f rpm=%.0f hood=%.2f volt=%.2f bearingError=%.1f",
+                    goalDistanceIn, wantedPower, flywheel.getMeasuredRpm(),
+                    positionUnghiServo, voltage, bearingError));
         }
     }
 
@@ -504,6 +521,7 @@ public class ByebyeTeleOp extends OpMode {
     }
 
     private void setHood(double pos) {
+        if (!ENABLE_UNGHI_SERVO || UnghiServo == null) return;
         pos = Range.clip(pos, ANGLE_MIN, ANGLE_MAX);
         if (Math.abs(pos - positionUnghiServo) > 0.004) {
             positionUnghiServo = pos;
@@ -516,10 +534,10 @@ public class ByebyeTeleOp extends OpMode {
     }
 
     private void handleTransfer() {
-        if (transferButton.pressed(gamepad1.y)) {
+        if (transferButton.pressed(gamepad1.a)) {
             transferMode = (transferMode == TransferMode.INTAKE) ? TransferMode.OFF : TransferMode.INTAKE;
         }
-        if (transferReverseButton.pressed(gamepad1.a)) {
+        if (transferReverseButton.pressed(gamepad1.y)) {
             transferMode = (transferMode == TransferMode.REVERSE) ? TransferMode.OFF : TransferMode.REVERSE;
         }
 
@@ -560,14 +578,25 @@ public class ByebyeTeleOp extends OpMode {
             servoManutaTransfer.setPosition(pozitieServoManutaTransfer);
         }
 
-        boolean up = unghiUpButton.pressed(gamepad1.dpad_up);
-        boolean down = unghiDownButton.pressed(gamepad1.dpad_down);
-        if ((up || down) && !autoActive) {
-            double p = positionUnghiServo;
-            if (up) p += ANGLE_STEP;
-            if (down) p -= ANGLE_STEP;
-            positionUnghiServo = Range.clip(p, ANGLE_MIN, ANGLE_MAX);
-            UnghiServo.setPosition(positionUnghiServo);
+        if (ENABLE_UNGHI_SERVO && UnghiServo != null) {
+            boolean up = unghiUpButton.pressed(gamepad1.dpad_up);
+            boolean down = unghiDownButton.pressed(gamepad1.dpad_down);
+            if (up || down) {
+                double p = positionUnghiServo;
+                if (up) p += ANGLE_STEP;
+                if (down) p -= ANGLE_STEP;
+                positionUnghiServo = Range.clip(p, ANGLE_MIN, ANGLE_MAX);
+                UnghiServo.setPosition(positionUnghiServo);
+            }
+        } else {
+            boolean up = unghiUpButton.pressed(gamepad1.dpad_up);
+            boolean down = unghiDownButton.pressed(gamepad1.dpad_down);
+            if (up || down) {
+                if (up) pozitieServoRampa += 0.05;
+                if (down) pozitieServoRampa -= 0.05;
+                pozitieServoRampa = Range.clip(pozitieServoRampa, 0.0, 1.0);
+                servoRampa.setPosition(pozitieServoRampa);
+            }
         }
     }
 
@@ -587,25 +616,12 @@ public class ByebyeTeleOp extends OpMode {
     }
 
     /**
-     * Aim check with hysteresis: it takes READY_AIM_TOLERANCE_DEG to become aimed, but only
-     * READY_AIM_EXIT_DEG (wider) to lose it, and a missing shot solution clears it.
-     */
-    private boolean isAimed() {
-        if (!aimHeld) {
-            aimLocked = false;
-            return true;
-        }
-        if (!autoActive || !vision.goalVisible) { aimLocked = false; return false; }
-        double e = Math.abs(aimTx);
-        aimLocked = aimLocked ? e < READY_AIM_EXIT_DEG : e < READY_AIM_TOLERANCE_DEG;
-        return aimLocked;
-    }
-
+     * Manual spin-up indication only. No turret position feedback. */
     private void updateFeedback() {
         boolean spunUp = USE_RPM_CONTROL
                 ? wantedRpm > 0 && flywheel.isAtSpeed()
                 : wantedPower > 0.01 && spinupTimer.milliseconds() >= SPINUP_MS;
-        boolean ready = isAimed() && spunUp;
+        boolean ready = !shooterInhibited && spunUp;
         if (ready && !wasReady) gamepad1.rumble(200);
         if (ready != wasReady || !ledInit) {
             gamepad1.setLedColor(ready ? 0 : 1, ready ? 1 : 0, 0, Gamepad.LED_DURATION_CONTINUOUS);
@@ -616,7 +632,7 @@ public class ByebyeTeleOp extends OpMode {
     }
 
     private int allianceColor() {
-        return vision.getAlliance() == GoalVision.Alliance.BLUE ? 0x0000FF : 0xFF0000;
+        return "BLUE".equals(alliance) ? 0x0000FF : 0xFF0000;
     }
 
     /** Sets the hub LED(s). Only sends a command when the color changes (each send is a USB round trip). */
@@ -628,40 +644,41 @@ public class ByebyeTeleOp extends OpMode {
         }
     }
 
-    private String distText() {
-        if (!vision.has3d) return "no 3D (turn on Full 3D in the pipeline)";
-        return String.format(Locale.US, "%.1f in", vision.goalDistanceIn);
-    }
-
     private void sendTelemetry(YawPitchRollAngles a) {
         double loopMs = loopTimer.milliseconds();
         loopTimer.reset();
 
-        telemetry.addData("READY TO SHOOT", wasReady);
+        telemetry.addData("Manual shooter ready (aim unverified)", wasReady);
+        telemetry.addLine("======== POSITIONS ========");
+        telemetry.addData("🟢 TURRET POS", turretStatus());
+        telemetry.addData("🟡 RAMPA / MANUTA / UNGHI", "RAMPA=%.2f  MANUTA=%.2f  UNGHI=%s",
+                pozitieServoRampa, pozitieServoManutaTransfer,
+                ENABLE_UNGHI_SERVO ? String.format(Locale.US, "%.2f", positionUnghiServo) : "DISABLED");
+        telemetry.addData("🔵 ROBOT POSE (IN, DEG)", odom.ready()
+                ? String.format(Locale.US, "X=%.1f  Y=%.1f  H=%.0f deg", odom.getX(), odom.getY(), Math.toDegrees(odom.getHeading()))
+                : odom.getStatus());
+        telemetry.addData("🟣 HIVE AIM (IN, DEG)", "d=%.1f in  tgt=%.1f°  cur=%.1f°  (%s)  calc=%.0f rpm / hood=%.2f",
+                goalDistanceIn, basket.bearing, basket.command, basket.status,
+                outtakeUtil.getShooterTargetRpm(), outtakeUtil.getHoodTargetPosition());
+        telemetry.addLine("===========================");
         telemetry.addData("Loop (ms)", "%.1f", loopMs);
         telemetry.addData("Battery (V)", "%.2f", voltage);
-        telemetry.addData("Alliance", vision.getAlliance());
+        telemetry.addData("Alliance", alliance);
         telemetry.addData("Drive mode", (fieldCentric && !slowMode ? "FIELD-CENTRIC" : "ROBOT-CENTRIC") + (slowMode ? " (slow)" : ""));
         telemetry.addData("Heading hold", !headingHoldEnabled ? "disabled"
                 : holdingHeading ? String.format(Locale.US, "%.1f deg", Math.toDegrees(heldHeading)) : "armed");
 
-        telemetry.addData("Auto-aim (hold LT)", !aimHeld ? "off"
-                : aimAssisting ? String.format(Locale.US, "%s, tx %.1f, rate %.2f",
-                aimSettled ? "settled" : vision.goalVisible ? "turning" : "tag dropout (braking)", aimTx, yawRate)
-                : vision.goalVisible ? "tag seen" : "searching for tags");
-        telemetry.addData("Limelight", !vision.isConnected() ? "MISSING"
-                : vision.goalVisible ? String.format(Locale.US, "CELL %d (%d tags) dist %s",
-                vision.goalCell, vision.goalTagCount, distText()) : "no alliance tags");
-        telemetry.addData("Tag IDs seen", vision.idsSeen);
+        telemetry.addData("Odom aim", basket.status);
+        telemetry.addData("Bearing / command (+left deg)", "%.1f / %.1f", basket.bearing, basket.command);
+        telemetry.addLine("D-pad U/D: ramp ±0.05 | D-pad L/R: turret ±0.05 (stiff) | R3: back to AUTO | Pad2 L1: pause | L2 inhibits shooter.");
         telemetry.addData("Goal distance (in)", "%.1f", goalDistanceIn);
-        telemetry.addData("Shot trim (pad2 dpad, Y=reset)", "%+.2f power / %+.0f rpm", autoPowerTrim, autoRpmTrim);
 
         if (USE_RPM_CONTROL) {
             telemetry.addData("Outtake (RPM mode)", "%s  target %.0f  measured %.0f  power %.2f%s",
-                    autoActive ? "AUTO" : "MANUAL", wantedRpm, flywheel.getMeasuredRpm(), sentPower,
+                    "MANUAL", wantedRpm, flywheel.getMeasuredRpm(), sentPower,
                     flywheel.hasEncoderFault() ? "  ENCODER FAULT" : "");
         } else {
-            telemetry.addData("Outtake", "%s  set %.2f  sent %.2f", autoActive ? "AUTO" : "MANUAL", wantedPower, sentPower);
+            telemetry.addData("Outtake", "%s  set %.2f  sent %.2f", "MANUAL", wantedPower, sentPower);
             telemetry.addData("Outtake rpm (needs encoder)", "%.0f", flywheel.getMeasuredRpm());
         }
         if (currentTimer.milliseconds() >= 500) {
@@ -671,7 +688,7 @@ public class ByebyeTeleOp extends OpMode {
         telemetry.addData("Shooter current (A)", "%.2f", shooterAmps);
         telemetry.addData("Transfer", transferMode);
         if (intakeMonitor.fault) telemetry.addLine("Intake stopped: check distance sensor / settings");
-        telemetry.addData("Vision", vision.frameStatus);
+
         telemetry.addData("Unghi / Rampa / Manuta", "%.2f / %.2f / %.2f",
                 positionUnghiServo, pozitieServoRampa, pozitieServoManutaTransfer);
         telemetry.addData("Turela", turretStatus());

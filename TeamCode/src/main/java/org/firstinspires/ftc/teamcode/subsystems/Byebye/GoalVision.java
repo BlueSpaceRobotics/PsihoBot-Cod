@@ -5,6 +5,7 @@ import com.qualcomm.hardware.limelightvision.LLResultTypes;
 import com.qualcomm.hardware.limelightvision.Limelight3A;
 import com.qualcomm.robotcore.hardware.HardwareMap;
 
+import org.firstinspires.ftc.robotcore.external.navigation.AngleUnit;
 import org.firstinspires.ftc.robotcore.external.navigation.DistanceUnit;
 import org.firstinspires.ftc.robotcore.external.navigation.Pose3D;
 import org.firstinspires.ftc.robotcore.external.navigation.Position;
@@ -45,6 +46,13 @@ public class GoalVision {
     public String frameStatus = "waiting";
     public String tagReadings = "";
 
+    public boolean frameFresh = false;
+    public boolean hasBotpose = false, hasBotposeMt2 = false;
+    public int botposeTagCount = 0;
+    public double botposeAvgDistIn = Double.NaN, botposeAvgArea = 0;
+    public double mt1XIn = Double.NaN, mt1YIn = Double.NaN, mt1YawRad = Double.NaN;
+    public double mt2XIn = Double.NaN, mt2YIn = Double.NaN, mt2YawRad = Double.NaN;
+
     public GoalVision(HardwareMap hw) {
         limelight = hw.tryGet(Limelight3A.class, DEVICE_NAME);
         connected = limelight != null;
@@ -66,6 +74,10 @@ public class GoalVision {
         if (connected) limelight.stop();
     }
 
+    public void updateRobotOrientation(double yawDeg) {
+        if (connected && Double.isFinite(yawDeg)) limelight.updateRobotOrientation(yawDeg);
+    }
+
     public void update() {
         goalVisible = false;
         goalDistanceIn = Double.NaN;
@@ -75,6 +87,14 @@ public class GoalVision {
         idsSeen = "none";
         staleness = -1;
         tagReadings = "";
+        frameFresh = false;
+        hasBotpose = false;
+        hasBotposeMt2 = false;
+        botposeTagCount = 0;
+        botposeAvgDistIn = Double.NaN;
+        botposeAvgArea = 0;
+        mt1XIn = mt1YIn = mt1YawRad = Double.NaN;
+        mt2XIn = mt2YIn = mt2YawRad = Double.NaN;
         frameStatus = "limelight missing from hardware map";
         if (!connected) return;
 
@@ -90,6 +110,36 @@ public class GoalVision {
         if (staleness < 0 || staleness > MAX_STALENESS_MS) {
             txFilterInit = false;
             return;
+        }
+
+        frameFresh = true;
+        botposeTagCount = r.getBotposeTagCount();
+        double avgDistM = r.getBotposeAvgDist();
+        botposeAvgDistIn = avgDistM > 0 ? avgDistM * 39.37007874 : Double.NaN;
+        botposeAvgArea = r.getBotposeAvgArea();
+        if (botposeTagCount > 0) {
+            Pose3D mt1 = r.getBotpose();
+            if (mt1 != null && mt1.getPosition() != null && mt1.getOrientation() != null) {
+                Position p1 = mt1.getPosition().toUnit(DistanceUnit.INCH);
+                double yaw1 = mt1.getOrientation().getYaw(AngleUnit.RADIANS);
+                if (Double.isFinite(p1.x) && Double.isFinite(p1.y) && Double.isFinite(yaw1)) {
+                    mt1XIn = p1.x;
+                    mt1YIn = p1.y;
+                    mt1YawRad = yaw1;
+                    hasBotpose = true;
+                }
+            }
+            Pose3D mt2 = r.getBotpose_MT2();
+            if (mt2 != null && mt2.getPosition() != null && mt2.getOrientation() != null) {
+                Position p2 = mt2.getPosition().toUnit(DistanceUnit.INCH);
+                double yaw2 = mt2.getOrientation().getYaw(AngleUnit.RADIANS);
+                if (Double.isFinite(p2.x) && Double.isFinite(p2.y) && Double.isFinite(yaw2)) {
+                    mt2XIn = p2.x;
+                    mt2YIn = p2.y;
+                    mt2YawRad = yaw2;
+                    hasBotposeMt2 = true;
+                }
+            }
         }
 
         frameStatus = "no fiducials";

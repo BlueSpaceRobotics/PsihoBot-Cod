@@ -66,7 +66,7 @@ public class GearboxOdometryCheck extends OpMode {
             x = xx; y = yy; h = hh; baseline = true;
         }
         double dx = xx-x, dy = yy-y;
-        telemetry.addLine("A resets display origin only");
+        telemetry.addLine("Cross resets display origin only");
         telemetry.addData("Forward cm", "%.2f", 2.54*(dx*Math.cos(h)+dy*Math.sin(h)));
         telemetry.addData("Left cm", "%.2f", 2.54*(dy*Math.cos(h)-dx*Math.sin(h)));
         telemetry.addData("Turn deg", "%.2f", Math.toDegrees(Math.atan2(Math.sin(hh-h), Math.cos(hh-h))));

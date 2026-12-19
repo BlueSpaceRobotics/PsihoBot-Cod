@@ -86,19 +86,19 @@ public class GearboxCalibration extends OpMode {
         lastA = gamepad1.a;
         lastJog = jog;
         telemetry.addData("Mode", new String[]{"Select","LEFT only","RIGHT only","PAIR"}[mode]);
-        telemetry.addData("State", ended ? "OFF - restart required" : armed ? "ARMED - release either bumper to end" : "PWM OFF");
+        telemetry.addData("State", ended ? "OFF - restart required" : armed ? "ARMED - release L1 or R1 to end" : "PWM OFF");
         if (!armed && !ended) {
-            telemetry.addLine("X left / Y right / Up pair. Hold both bumpers + tap A");
+            telemetry.addLine("Square left / Triangle right / Up pair. Hold L1+R1 + tap Cross");
             telemetry.addLine(mode == 3 ? (GearboxSteps.valid(l) && GearboxSteps.valid(r)
                     ? "Pair starts at measured centers" : "PAIR LOCKED: missing calibration")
                     : "First command 0.500! Disengage gears before first test.");
         }
         if (armed) {
-            telemetry.addLine("Tap left/right to step. B ends.");
+            telemetry.addLine("Tap D-pad left/right to step. Circle ends.");
             if (mode == 3) telemetry.addData("Pair L/R", "%.4f / %.4f", GearboxSteps.pair(l,step), GearboxSteps.pair(r,step));
             else {
                 telemetry.addData("Last command", "%.3f", GearboxSteps.single(step));
-                telemetry.addLine("Record X left / Down center / Y right");
+                telemetry.addLine("Record Square left / Down center / Triangle right");
                 telemetry.addData("L / center / R", Arrays.toString(marks));
             }
         }
