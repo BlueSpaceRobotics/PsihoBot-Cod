@@ -1,27 +1,32 @@
-# Offline turret lab
+# ByeBye BIOBUZZ flight lab
 
-Double-click **Run.cmd** with JDK 21 on PATH. It compiles the desktop model and the real TeamCode TurretTracker. No Android SDK, network connection or robot is required.
+Double-click **Run.cmd** with JDK 21 on PATH. The desktop app uses TeamCode TurretTracker, with the input gain adapted to the wider virtual range. No robot connection or Android SDK is needed. The simulation pauses on focus loss.
 
-| Input | Effect |
+| Key | Action |
 |---|---|
-| W A S D | Field-relative motion |
-| Q E | Chassis rotation |
-| Click or drag | Move a single synthetic tag |
-| 1 through 4 | Choose a red or blue example tag |
-| C / T | Cover camera / toggle tracking |
-| L | Cycle 0, 60, 120 and 180 ms of simulated camera delay |
-| Space / R | Pause or resume / reset |
+| WASD, Q/E | Drive field-relative and turn |
+| 1 to 4, or click a CELL | Select clusters 30–33, 34–37, 38–41 or 42–45 |
+| H | Toggle which CELL is raised on the selected HIVE |
+| Z/X, T | Sweep turret or toggle tracking |
+| C, L, [ and ] | Cover camera, cycle delay, adjust pitch |
+| O, G | Rebase odometry at current pose, toggle drift |
+| V, F | Switch shot range source, fire one simulated ball |
+| Space, R | Pause/resume, reset |
 
-The lab pauses on focus loss. The yellow bar marks chassis forward. The mint line shows turret direction. The dashed line points to a visible tag.
+## Experiments
 
-## Three experiments
+1. Wait until actual RPM matches target and the camera reports On target. Press F. Strafe while firing again to see the effect of inherited velocity.
+2. Hold Q or E and watch the turret compensate until it reaches its limit. Use Z/X to search if the chosen cluster leaves view.
+3. Press C. After the queued frames clear, the turret holds. V selects odometry range even without vision. This does not restore visual steering.
+4. Drive a square. Compare the amber estimated outline against the chassis, then O to zero the error. G disables new drift.
+5. Tip a HIVE with H and choose the raised CELL. Try different lens angles and latencies.
 
-1. Let the default target settle. Strafe with A and D until the travel limit appears. Turn the chassis toward the target to recover.
-2. Press C and move the target. After the delayed frames clear, the command should hold. Press C again with the tag in view to recover.
-3. Repeat with L at different delays. Compare measured error with the direction line while moving.
+## Scope and assumptions
 
-## Model boundaries
+The [FIRST manual](https://ftc-resources.firstinspires.org/ftc/game/manual?fid=71b3f40c-229b-4af1-a51a-08adafb29597#page=69) supplies nominal frame footprint, HIVE spacing and opening heights. FTC SDK 12 AprilTagGameDatabase supplies the four local lateral offsets. This overhead practice layout places CELL centers symmetrically around the pivot. It omits structural collisions, occlusion, other scoring elements and official scoring. Tipping is manual. Symbols are not printable tags. Visibility uses a 60 by 46 degree camera, estimated tag heights and ideal geometry to recover cluster center. Vision range is ground truth gated by a delayed detection.
 
-The square practice field and movable markers are illustrative. No official field coordinates, tag decoding, full TeleOp, odometry, camera pitch, physical servo calibration or ball physics are simulated. The model uses a 20 ms step, 60 degree horizontal view, 8 inch minimum range and an assumed linear mapping from 0.4–0.6 to ±10 degrees. The controller runs independently of the real robot enable flag. The displayed distance is ground truth.
+Coordinates are inches right/down from the upper left. Clockwise heading starts at screen up. Two virtual wheel increments use Byebye offsets and optional synthetic scale and heading errors. The model assumes a 300 degree sweep and uses no physical servo settings.
+
+The side view uses gravity only and a 59.55 inch horizontal goal plane. The ideal solver chooses an apex and solves stationary launch speed and angle. The ball inherits chassis velocity without lead compensation. A descending pass within 6 inches counts as inside. The BEE demo defaults of 14.5 inch release height, 3.78 inch wheel and assumed 0.5 speed transfer are illustrative. No drag, spin, bouncing or real RPM calibration. Never copy these setpoints into a real robot without measurements.
 
 [TeamCode map](../../TeamCode/README.md)
