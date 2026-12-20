@@ -1,5 +1,6 @@
 package org.firstinspires.ftc.teamcode.opmodes.teleop;
 
+import com.qualcomm.hardware.gobilda.GoBildaPinpointDriver;
 import com.qualcomm.hardware.lynx.LynxModule;
 import com.qualcomm.hardware.rev.RevHubOrientationOnRobot;
 import com.qualcomm.robotcore.eventloop.opmode.OpMode;
@@ -77,6 +78,7 @@ public class PsihoBotFieldView extends OpMode {
     // when the value actually changes. Every hub write costs ~1-2 ms of loop time.
     private CachedMotor outtakeMotor, fataTransfer, spateTransfer;
     private CachedServo unghiServo, servoRampa, servoManutaTransfer;
+    private Servo gearboxl, gearboxr;
 
     // ======================= STATE =======================
     private double velocityOuttake = 0;         // ticks per second
@@ -97,7 +99,10 @@ public class PsihoBotFieldView extends OpMode {
 
     // For debugging: what field-centric actually sends to the drive
     private double lastNewForward = 0, lastNewRight = 0;
-
+    private GoBildaPinpointDriver odo;
+    private boolean autoOuttake = false;
+    private boolean lastDpadUp = false;
+    private double distToBasket = 0;
     @Override
     public void init() {
         // BULK READS: all encoder/velocity/digital/analog reads of a hub come from one
@@ -132,12 +137,19 @@ public class PsihoBotFieldView extends OpMode {
         unghiServo.set(UNGHI_POS);
         servoRampa.set(RAMPA_START);
         servoManutaTransfer.set(MANUTA_START);
+        gearboxl = hardwareMap.servo.get("gearboxl");
+        gearboxr = hardwareMap.servo.get("gearboxr");
+        gearboxl.setPosition(0.16);
+        gearboxr.setPosition(0.16);
 
         imu = hardwareMap.get(IMU.class, "imu");
         imu.initialize(new IMU.Parameters(new RevHubOrientationOnRobot(LOGO_DIR, USB_DIR)));
 
         senzorDistantaFata = hardwareMap.get(DistanceSensor.class, "senzorDistantaFata");
         senzorDistantaSpate = hardwareMap.get(DistanceSensor.class, "senzorDistantaSpate");
+
+        odo = hardwareMap.get(GoBildaPinpointDriver.class, "odo");
+        odo.setOffsets(-163.0,76.0, DistanceUnit.MM);
     }
 
     @Override
