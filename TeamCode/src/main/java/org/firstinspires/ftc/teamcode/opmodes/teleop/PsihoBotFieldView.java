@@ -5,11 +5,11 @@ import com.qualcomm.hardware.rev.RevHubOrientationOnRobot;
 import com.qualcomm.robotcore.eventloop.opmode.OpMode;
 import com.qualcomm.robotcore.eventloop.opmode.TeleOp;
 import com.qualcomm.robotcore.hardware.DcMotor;
+import com.qualcomm.robotcore.hardware.DcMotorEx;
 import com.qualcomm.robotcore.hardware.DcMotorSimple;
 import com.qualcomm.robotcore.hardware.DistanceSensor;
 import com.qualcomm.robotcore.hardware.IMU;
 import com.qualcomm.robotcore.hardware.Servo;
-import com.qualcomm.robotcore.hardware.VoltageSensor;
 import com.qualcomm.robotcore.util.ElapsedTime;
 
 import org.firstinspires.ftc.robotcore.external.navigation.AngleUnit;
@@ -23,24 +23,25 @@ import java.util.List;
 public class PsihoBotFieldView extends OpMode {
 
     // ======================= TUNING =======================
-    // The outtake power you set with the bumpers means "power at this voltage".
-    static final double REFERENCE_VOLTAGE = 12.0;
+    static final double MAX_TICKS_OUTTAKE = 2400;
+    static final double OUTTAKE_STEP_FINE = 30;     // ticks/s per bumper press
+    static final double OUTTAKE_STEP_COARSE = 150;  // ticks/s per D-pad left/right press
+    // Feed is allowed only when real speed is within this fraction of target
+    static final double READY_TOLERANCE = 0.04;
+
+    static final double MAX_TICKS_FATA = 0;
+    static final double MAX_TICKS_SPATE = 0;
     static final double STICK_DEADZONE = 0.08;
-    static final double OUTTAKE_STEP = 0.05;
-    static final double DISTANCE_STOP_MM = 20;
-    // Battery voltage changes slowly; reading it every loop wastes ~2 ms per loop.
-    static final double VOLTAGE_READ_INTERVAL_S = 0.5;
-    // Set to false in competition: fewer telemetry lines = less work per loop.
+    static final double DISTANCE_STOP_SPATE_MM = 40;
+    static final double DISTANCE_STOP_FATA_MM = 70;
+    static final double FEED_TIME_S = 1.5;
+    static final double FRONT_FULL_TIME_S = 0.2;
     static final boolean DEBUG_TELEMETRY = true;
 
-    // Servo positions (first value = position at init, B / X toggles to the second)
     static final double UNGHI_POS = 0.6;
-    static final double RAMPA_START = 0.2, RAMPA_ALT = 0.4;
+    static final double RAMPA_START = 0.25, RAMPA_ALT = 1;
     static final double MANUTA_START = 0.4, MANUTA_ALT = 0.2;
 
-    // Control Hub mounting. Hub stands on its edge, USB ports point UP.
-    // LOGO = which way the big REV-logo face looks, seen from behind the robot:
-    // FORWARD, BACKWARD, LEFT or RIGHT. If Pitch/Roll aren't ~0 at rest, try the next one.
     static final RevHubOrientationOnRobot.LogoFacingDirection LOGO_DIR =
             RevHubOrientationOnRobot.LogoFacingDirection.BACKWARD;
     static final RevHubOrientationOnRobot.UsbFacingDirection USB_DIR =
@@ -49,8 +50,10 @@ public class PsihoBotFieldView extends OpMode {
     // ======================= TRANSFER MODES =======================
     enum TransferMode {
         OFF(0, 0),
-        INTAKE(-1, -1),     // Y  (normal transfer)
-        REVERSE(0.5, 1);    // A  (fata, spate)
+        INTAKE(1, 0.5),
+        INTAKE_SPATE_FULL(1, 0),
+        REVERSE(-1, -0.5),
+        FEED(1, 0.5);
 
         final double fata, spate;
         TransferMode(double fata, double spate) { this.fata = fata; this.spate = spate; }
@@ -60,35 +63,34 @@ public class PsihoBotFieldView extends OpMode {
     final MecanumDrivePetru drive = new MecanumDrivePetru();
     private List<LynxModule> hubs;
     private IMU imu;
-    private VoltageSensor batteryVoltage;
     private DistanceSensor senzorDistantaFata;
+    private DistanceSensor senzorDistantaSpate;
 
-    // Motors/servos wrapped with a write cache: a command is only sent to the hub
-    // when the value actually changes. Every hub write costs ~1-2 ms of loop time.
     private CachedMotor outtakeMotor, fataTransfer, spateTransfer;
     private CachedServo unghiServo, servoRampa, servoManutaTransfer;
+    private Servo gearboxl, gearboxr;
 
     // ======================= STATE =======================
     private double velocityOuttake = 0;
     private TransferMode transferMode = TransferMode.OFF;
     private boolean rampaAlt = false;
     private boolean manutaAlt = false;
-    private double voltage = REFERENCE_VOLTAGE;
-    private double distanta = Double.NaN;
+    private boolean manutaBeforeFeed = false;
+    private double distantaFata = Double.NaN;
+    private double distantaSpate = Double.NaN;
+    private boolean frontBallSeen = false;
 
-    // Previous button states for edge detection
     private boolean lastRB, lastLB, lastY, lastA, lastX, lastB, lastOptions;
+    private boolean lastDpadDown, lastDpadLeft, lastDpadRight;
 
-    private final ElapsedTime voltageTimer = new ElapsedTime();
+    private final ElapsedTime feedTimer = new ElapsedTime();
+    private final ElapsedTime frontBallTimer = new ElapsedTime();
     private final ElapsedTime loopTimer = new ElapsedTime();
 
-    // For debugging: what field-centric actually sends to the drive
     private double lastNewForward = 0, lastNewRight = 0;
 
     @Override
     public void init() {
-        // BULK READS: all encoder/velocity/digital/analog reads of a hub come from one
-        // command per loop instead of one command per read.
         hubs = hardwareMap.getAll(LynxModule.class);
         for (LynxModule hub : hubs) {
             hub.setBulkCachingMode(LynxModule.BulkCachingMode.MANUAL);
@@ -96,48 +98,51 @@ public class PsihoBotFieldView extends OpMode {
 
         drive.init(hardwareMap);
 
-        DcMotor outtake = hardwareMap.dcMotor.get("outtake");
-        outtake.setMode(DcMotor.RunMode.RUN_WITHOUT_ENCODER);
+        DcMotorEx outtake = hardwareMap.get(DcMotorEx.class, "outtake");
+        outtake.setMode(DcMotor.RunMode.RUN_USING_ENCODER);
         outtake.setZeroPowerBehavior(DcMotor.ZeroPowerBehavior.BRAKE);
-        outtakeMotor = new CachedMotor(outtake);
+        outtakeMotor = new CachedMotor(outtake, MAX_TICKS_OUTTAKE);
 
-        DcMotor spate = hardwareMap.dcMotor.get("spate_transfer");
-        spate.setMode(DcMotor.RunMode.RUN_WITHOUT_ENCODER);
+        DcMotorEx spate = hardwareMap.get(DcMotorEx.class, "spate_transfer");
+        spate.setMode(DcMotor.RunMode.RUN_USING_ENCODER);
         spate.setZeroPowerBehavior(DcMotor.ZeroPowerBehavior.BRAKE);
-        spate.setDirection(DcMotorSimple.Direction.FORWARD);
-        spateTransfer = new CachedMotor(spate);
+        spate.setDirection(DcMotorSimple.Direction.REVERSE);
+        spateTransfer = new CachedMotor(spate, MAX_TICKS_SPATE);
 
-        DcMotor fata = hardwareMap.dcMotor.get("fata_transfer");
-        fata.setMode(DcMotor.RunMode.RUN_WITHOUT_ENCODER);
+        DcMotorEx fata = hardwareMap.get(DcMotorEx.class, "fata_transfer");
+        fata.setMode(DcMotor.RunMode.RUN_USING_ENCODER);
         fata.setZeroPowerBehavior(DcMotor.ZeroPowerBehavior.BRAKE);
-        fata.setDirection(DcMotorSimple.Direction.REVERSE);
-        fataTransfer = new CachedMotor(fata);
+        fata.setDirection(DcMotorSimple.Direction.FORWARD);
+        fataTransfer = new CachedMotor(fata, MAX_TICKS_FATA);
 
         unghiServo = new CachedServo(hardwareMap.servo.get("Unghi_Servo"));
-        //servoRampa = new CachedServo(hardwareMap.servo.get("servoRampa"));
+        servoRampa = new CachedServo(hardwareMap.servo.get("servoRampa"));
         servoManutaTransfer = new CachedServo(hardwareMap.servo.get("ServoManutaTransfer"));
         unghiServo.set(UNGHI_POS);
-        //servoRampa.set(RAMPA_START);
+        servoRampa.set(RAMPA_START);
         servoManutaTransfer.set(MANUTA_START);
+        gearboxl = hardwareMap.servo.get("gearboxl");
+        gearboxr = hardwareMap.servo.get("gearboxr");
+        gearboxl.setPosition(0.16);
+        gearboxr.setPosition(0.16);
 
         imu = hardwareMap.get(IMU.class, "imu");
         imu.initialize(new IMU.Parameters(new RevHubOrientationOnRobot(LOGO_DIR, USB_DIR)));
 
-        batteryVoltage = hardwareMap.voltageSensor.iterator().next();
-        senzorDistantaFata = hardwareMap.get(DistanceSensor.class, "senzorDistanta");
+        senzorDistantaFata = hardwareMap.get(DistanceSensor.class, "senzorDistantaFata");
+        senzorDistantaSpate = hardwareMap.get(DistanceSensor.class, "senzorDistantaSpate");
     }
 
     @Override
     public void start() {
-        // Robot must be pointing "forward" when you press Start
         imu.resetYaw();
-        voltageTimer.reset();
         loopTimer.reset();
+        velocityOuttake = 1000;
+        outtakeMotor.setTicks(velocityOuttake);
     }
 
     @Override
     public void loop() {
-        // Fresh bulk data for this loop (must be done once per loop in MANUAL mode)
         for (LynxModule hub : hubs) hub.clearBulkCache();
 
         double loopMs = loopTimer.milliseconds();
@@ -148,63 +153,85 @@ public class PsihoBotFieldView extends OpMode {
         double right   = deadzone( gamepad1.left_stick_x);
         double rotate  = deadzone( gamepad1.right_stick_x);
 
-        // Point the robot "forward", then press Options to zero the heading (once per press)
         if (gamepad1.options && !lastOptions) imu.resetYaw();
 
-        // IMU is a slow I2C device: read it ONCE per loop and reuse the result
         YawPitchRollAngles angles = imu.getRobotYawPitchRollAngles();
         double heading = angles.getYaw(AngleUnit.RADIANS);
 
         if (gamepad1.right_trigger > 0.5) {
-            drive.drive(forward, right, rotate);                 // robot-centric, for testing
+            drive.drive(forward, right, rotate);
             lastNewForward = forward;
             lastNewRight = right;
         } else {
-            driveFieldRelative(forward, right, rotate, heading); // field-centric
+            driveFieldRelative(forward, right, rotate, heading);
         }
 
-        // ---------------- OUTTAKE SPEED ----------------
-        if (gamepad1.right_bumper && !lastRB) velocityOuttake += OUTTAKE_STEP;
-        if (gamepad1.left_bumper  && !lastLB) velocityOuttake -= OUTTAKE_STEP;
-        velocityOuttake = clamp(Math.round(velocityOuttake * 20) / 20.0);  // avoid float drift
+        // ---------------- OUTTAKE SPEED (manual) ----------------
+        if (gamepad1.right_bumper && !lastRB) velocityOuttake += OUTTAKE_STEP_FINE;
+        if (gamepad1.left_bumper  && !lastLB) velocityOuttake -= OUTTAKE_STEP_FINE;
+        if (gamepad1.dpad_right && !lastDpadRight) velocityOuttake += OUTTAKE_STEP_COARSE;
+        if (gamepad1.dpad_left  && !lastDpadLeft)  velocityOuttake -= OUTTAKE_STEP_COARSE;
+        if (gamepad1.dpad_down  && !lastDpadDown)  velocityOuttake = 0;   // stop flywheel
+        velocityOuttake = Math.max(-MAX_TICKS_OUTTAKE, Math.min(MAX_TICKS_OUTTAKE, velocityOuttake));
 
         // ---------------- TRANSFER ----------------
-        // Each button toggles its own mode; pressing it from another mode switches directly.
-        if (gamepad1.y && !lastY) {
-            transferMode = (transferMode == TransferMode.INTAKE) ? TransferMode.OFF : TransferMode.INTAKE;
-        }
-        if (gamepad1.a && !lastA) {
-            transferMode = (transferMode == TransferMode.REVERSE) ? TransferMode.OFF : TransferMode.REVERSE;
-        }
+        boolean intakeOn = transferMode == TransferMode.INTAKE
+                || transferMode == TransferMode.INTAKE_SPATE_FULL;
 
-        // Distance sensor is slow I2C: only read it when it actually matters (during intake).
-        // It only stops the INTAKE, so it never blocks feeding the outtake.
-        if (transferMode == TransferMode.INTAKE) {
-            distanta = senzorDistantaFata.getDistance(DistanceUnit.MM);
-            if (!Double.isNaN(distanta) && distanta < DISTANCE_STOP_MM) {
-                transferMode = TransferMode.OFF;
+        if (transferMode != TransferMode.FEED) {
+            if (gamepad1.a && !lastA) {
+                transferMode = intakeOn ? TransferMode.OFF : TransferMode.INTAKE;
+            }
+            if (gamepad1.y && !lastY) {
+                transferMode = (transferMode == TransferMode.REVERSE) ? TransferMode.OFF : TransferMode.REVERSE;
             }
         }
 
-        // ---------------- SERVOS ----------------
-       // if (gamepad1.x && !lastX) rampaAlt = !rampaAlt;
-        if (gamepad1.b && !lastB) manutaAlt = !manutaAlt;
-
-        // ---------------- VOLTAGE COMPENSATION ----------------
-        if (voltageTimer.seconds() > VOLTAGE_READ_INTERVAL_S) {
-            double v = batteryVoltage.getVoltage();
-            if (v > 1) voltage = v;
-            voltageTimer.reset();
+        // B: feed only if the flywheel is at speed (hold LEFT TRIGGER + B to force)
+        // B: feed the outtake, always
+        if (gamepad1.b && !lastB && transferMode != TransferMode.FEED){
+            manutaBeforeFeed = manutaAlt;
+            manutaAlt = !manutaAlt;
+            transferMode = TransferMode.FEED;
+            feedTimer.reset();
         }
-        double outtakePower = clamp(velocityOuttake * REFERENCE_VOLTAGE / voltage);
+        if (transferMode == TransferMode.FEED && feedTimer.seconds() >= FEED_TIME_S) {
+            manutaAlt = manutaBeforeFeed;
+            transferMode = TransferMode.OFF;
+        }
 
-        // ---------------- WRITE OUTPUTS (only sent if changed) ----------------
-        outtakeMotor.set(outtakePower);
-        fataTransfer.set(transferMode.fata);
-        spateTransfer.set(transferMode.spate);
-        //servoRampa.set(rampaAlt ? RAMPA_ALT : RAMPA_START);
+        distantaSpate = senzorDistantaSpate.getDistance(DistanceUnit.MM);
+        distantaFata = senzorDistantaFata.getDistance(DistanceUnit.MM);
+        if (transferMode == TransferMode.INTAKE) {
+            if (!Double.isNaN(distantaSpate) && distantaSpate < DISTANCE_STOP_SPATE_MM) {
+                transferMode = TransferMode.INTAKE_SPATE_FULL;
+            }
+        }
+        if (transferMode == TransferMode.INTAKE || transferMode == TransferMode.INTAKE_SPATE_FULL) {
+            if (!Double.isNaN(distantaFata) && distantaFata < DISTANCE_STOP_FATA_MM) {
+                if (!frontBallSeen) {
+                    frontBallSeen = true;
+                    frontBallTimer.reset();
+                } else if (frontBallTimer.seconds() >= FRONT_FULL_TIME_S) {
+                    transferMode = TransferMode.OFF;
+                    frontBallSeen = false;
+                }
+            } else {
+                frontBallSeen = false;
+            }
+        } else {
+            frontBallSeen = false;
+        }
+
+        // ---------------- SERVOS ----------------
+        if (gamepad1.x && !lastX) rampaAlt = !rampaAlt;
+
+        // ---------------- WRITE OUTPUTS ----------------
+        outtakeMotor.setTicks(velocityOuttake);
+        fataTransfer.setFraction(transferMode.fata);
+        spateTransfer.setFraction(transferMode.spate);
+        servoRampa.set(rampaAlt ? RAMPA_ALT : RAMPA_START);
         servoManutaTransfer.set(manutaAlt ? MANUTA_ALT : MANUTA_START);
-        // unghiServo is fixed at UNGHI_POS (set in init)
 
         // ---------------- SAVE BUTTON STATES ----------------
         lastRB = gamepad1.right_bumper;
@@ -214,16 +241,26 @@ public class PsihoBotFieldView extends OpMode {
         lastX = gamepad1.x;
         lastB = gamepad1.b;
         lastOptions = gamepad1.options;
+        lastDpadDown = gamepad1.dpad_down;
+        lastDpadLeft = gamepad1.dpad_left;
+        lastDpadRight = gamepad1.dpad_right;
 
         // ---------------- TELEMETRY ----------------
         telemetry.addData("Loop", "%.1f ms (%.0f Hz)", loopMs, loopMs > 0 ? 1000.0 / loopMs : 0);
-        telemetry.addData("Transfer", transferMode);
-        telemetry.addData("Velocity Outtake (setting)", velocityOuttake);
-        telemetry.addData("Outtake power (compensated)", "%.3f", outtakePower);
-        telemetry.addData("Battery voltage", "%.2f", voltage);
-        telemetry.addData("Distanta (mm)", distanta);
+        telemetry.addData("Outtake READY", outtakeReady());
+        telemetry.addData("Velocity Outtake (setting)", "%.0f", velocityOuttake);
+        telemetry.addData("Outtake target / real", "%.0f / %.0f", outtakeMotor.target(), outtakeMotor.real());
+        if (transferMode == TransferMode.FEED) {
+            telemetry.addData("Transfer", "FEED (%.1f s left)", FEED_TIME_S - feedTimer.seconds());
+        } else {
+            telemetry.addData("Transfer", transferMode);
+        }
+        telemetry.addData("Distanta Fata / Spate (mm)", "%.0f / %.0f", distantaFata, distantaSpate);
 
         if (DEBUG_TELEMETRY) {
+            telemetry.addData("Fata target / real", "%.0f / %.0f", fataTransfer.target(), fataTransfer.real());
+            telemetry.addData("Spate target / real", "%.0f / %.0f", spateTransfer.target(), spateTransfer.real());
+            telemetry.addData("Front ball seen (s)", "%.1f", frontBallSeen ? frontBallTimer.seconds() : 0.0);
             telemetry.addData("Yaw", "%.1f", angles.getYaw(AngleUnit.DEGREES));
             telemetry.addData("Pitch / Roll", "%.1f / %.1f",
                     angles.getPitch(AngleUnit.DEGREES), angles.getRoll(AngleUnit.DEGREES));
@@ -240,8 +277,21 @@ public class PsihoBotFieldView extends OpMode {
         telemetry.update();
     }
 
+    @Override
+    public void stop() {
+        drive.drive(0, 0, 0);
+    }
+
+    // ======================= HELPERS =======================
+
+    /** True when the flywheel is on and its real speed is within READY_TOLERANCE of target. */
+    private boolean outtakeReady() {
+        double target = outtakeMotor.target();
+        if (Double.isNaN(target) || Math.abs(target) < 1) return false;
+        return Math.abs(outtakeMotor.real() - target) <= READY_TOLERANCE * Math.abs(target);
+    }
+
     private void driveFieldRelative(double forward, double right, double rotate, double robotAngle) {
-        // Rotate the stick vector by -heading
         double cos = Math.cos(-robotAngle);
         double sin = Math.sin(-robotAngle);
         double newRight   = right * cos - forward * sin;
@@ -255,25 +305,31 @@ public class PsihoBotFieldView extends OpMode {
         return Math.abs(v) < STICK_DEADZONE ? 0 : v;
     }
 
-    private static double clamp(double v) {
-        return Math.max(-1.0, Math.min(1.0, v));
-    }
-
     // ======================= WRITE-CACHING WRAPPERS =======================
     private static final class CachedMotor {
-        private static final double EPS = 0.005;
-        private final DcMotor motor;
+        private static final double EPS = 1;
+        private final DcMotorEx motor;
+        private final double maxTicks;
         private double last = Double.NaN;
 
-        CachedMotor(DcMotor motor) { this.motor = motor; }
+        CachedMotor(DcMotorEx motor, double maxTicks) {
+            this.motor = motor;
+            this.maxTicks = maxTicks > 0 ? maxTicks
+                    : motor.getMotorType().getAchieveableMaxTicksPerSecond();
+        }
 
-        void set(double power) {
-            boolean mustStop = power == 0 && last != 0;   // always let an exact 0 through
-            if (Double.isNaN(last) || mustStop || Math.abs(power - last) > EPS) {
-                motor.setPower(power);
-                last = power;
+        void setFraction(double fraction) { setTicks(fraction * maxTicks); }
+
+        void setTicks(double ticks) {
+            boolean mustStop = ticks == 0 && last != 0;
+            if (Double.isNaN(last) || mustStop || Math.abs(ticks - last) > EPS) {
+                motor.setVelocity(ticks);
+                last = ticks;
             }
         }
+
+        double target() { return last; }
+        double real() { return motor.getVelocity(); }
     }
 
     private static final class CachedServo {

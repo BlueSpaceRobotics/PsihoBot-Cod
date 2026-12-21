@@ -17,6 +17,10 @@ import com.qualcomm.robotcore.hardware.HardwareMap;
 import org.firstinspires.ftc.robotcore.external.navigation.DistanceUnit;
 
 public class Constants {
+    public static MecanumConfig drivetrainConfig;
+    public static PinpointConfig localizerConfig;
+    public static ForesightConfig foresightConfig;
+
     public static Follower create(HardwareMap h) {
         return null;
     }
