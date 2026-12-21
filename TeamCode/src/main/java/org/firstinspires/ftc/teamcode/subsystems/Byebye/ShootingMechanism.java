@@ -14,17 +14,17 @@ import org.firstinspires.ftc.robotcore.external.navigation.DistanceUnit;
 
 /**
  * The complete shooting chain: flywheel (closed-loop RPM), transfer motors, hood/ramp/hand
- * servos, turela and the front distance sensor. Shared by TeleOp and Autonomous so both use
+ * servos, one azimuth turret servo and the front distance sensor. Shared by TeleOp and Autonomous so both use
  * the same hardware names and the same shot table.
  */
 public class ShootingMechanism {
-    public enum TransferMode { OFF, INTAKE, REVERSE }
+    public enum TransferMode { OFF, INTAKE, FEED, REVERSE }
 
     private final FlywheelController flywheel;
 
     private final DcMotor transferFront;
     private final DcMotor transferBack;
-    private final Servo angleServo;
+    private final Servo hoodServo;
     private final Servo rampServo;
     private final Servo handServo;
     private final Servo turela;
@@ -40,6 +40,7 @@ public class ShootingMechanism {
     private double rampPos = ByebyeConfig.RAMP_POS_A;
     private double handPos = ByebyeConfig.MANUTA_POS_A;
     private double hoodPos = ByebyeConfig.ANGLE_START;
+    private double turretPos = ByebyeConfig.TURELA_POS;
 
     public ShootingMechanism(HardwareMap hardwareMap) {
         DcMotorEx outtakeMotor = hardwareMap.get(DcMotorEx.class, ByebyeConfig.OUTTAKE_MOTOR);
@@ -55,8 +56,8 @@ public class ShootingMechanism {
         transferBack.setZeroPowerBehavior(DcMotor.ZeroPowerBehavior.BRAKE);
         transferBack.setDirection(DcMotorSimple.Direction.FORWARD);
 
-        angleServo = hardwareMap.servo.get(ByebyeConfig.ANGLE_SERVO);
-        angleServo.setPosition(hoodPos);
+        hoodServo = hardwareMap.servo.get(ByebyeConfig.ANGLE_SERVO);
+        hoodServo.setPosition(hoodPos);
 
         rampServo = hardwareMap.servo.get(ByebyeConfig.RAMP_SERVO);
         rampServo.setPosition(rampPos);
@@ -65,7 +66,10 @@ public class ShootingMechanism {
         handServo.setPosition(handPos);
 
         turela = hardwareMap.tryGet(Servo.class, ByebyeConfig.TURELA_SERVO);
-        if (turela != null) turela.setPosition(ByebyeConfig.TURELA_POS);
+        if (turela != null) {
+            turretPos = Range.clip(turretPos, ByebyeConfig.TURELA_MIN, ByebyeConfig.TURELA_MAX);
+            turela.setPosition(turretPos);
+        }
 
         distanceSensor = hardwareMap.get(DistanceSensor.class, ByebyeConfig.DISTANCE_SENSOR);
 
@@ -95,6 +99,7 @@ public class ShootingMechanism {
 
         switch (transferMode) {
             case INTAKE:
+            case FEED:
                 transferFront.setPower(ByebyeConfig.INTAKE_FRONT_POWER);
                 transferBack.setPower(ByebyeConfig.INTAKE_BACK_POWER);
                 break;
@@ -152,7 +157,7 @@ public class ShootingMechanism {
         double clipped = Range.clip(position, ByebyeConfig.ANGLE_MIN, ByebyeConfig.ANGLE_MAX);
         if (Math.abs(clipped - hoodPos) > 0.004) {
             hoodPos = clipped;
-            angleServo.setPosition(hoodPos);
+            hoodServo.setPosition(hoodPos);
         }
     }
 
@@ -162,9 +167,31 @@ public class ShootingMechanism {
 
     public double getHood() { return hoodPos; }
 
+    /** Set the single turret's azimuth servo position, clipped to its configured safe range. */
+    public void setTurretPosition(double position) {
+        if (turela == null) return;
+        double clipped = Range.clip(position, ByebyeConfig.TURELA_MIN, ByebyeConfig.TURELA_MAX);
+        if (Math.abs(clipped - turretPos) > 0.004) {
+            turretPos = clipped;
+            turela.setPosition(turretPos);
+        }
+    }
+
+    public void adjustTurret(double delta) {
+        setTurretPosition(turretPos + delta);
+    }
+
+    public double getTurretPosition() { return turretPos; }
+
     public void toggleRamp() {
         rampToggled = !rampToggled;
-        rampPos = rampToggled ? ByebyeConfig.RAMP_POS_B : ByebyeConfig.RAMP_POS_A;
+        setRampDeployed(rampToggled);
+    }
+
+    /** B is the deployed/collecting position; A is the stowed position. */
+    public void setRampDeployed(boolean deployed) {
+        rampToggled = deployed;
+        rampPos = deployed ? ByebyeConfig.RAMP_POS_B : ByebyeConfig.RAMP_POS_A;
         rampServo.setPosition(rampPos);
     }
 
@@ -183,5 +210,6 @@ public class ShootingMechanism {
         transferMode = TransferMode.OFF;
         transferFront.setPower(0);
         transferBack.setPower(0);
+        setRampDeployed(false);
     }
 }

@@ -28,8 +28,9 @@ import java.util.Locale;
  *           LT = auto-aim + auto RPM/hood, RT = slow (robot-centric)
  *           RB / LB = RPM +/-, dpad sus / jos = hood +/-
  *           Y = intake, A = reverse, X = rampă, B = mânuță
+ *           D-pad stânga/dreapta = unghi turelă, sus/jos = unghi lansare (hood)
  *           options = reset yaw, share = field-centric, touchpad = heading hold
- * gamepad2: X = log la tragere
+ * gamepad2: A = pornește/oprește flywheel-ul, RT = feed doar când READY, X = log
  */
 @TeleOp(name = "Byebye")
 public class ByebyeTeleOp extends OpMode {
@@ -59,7 +60,9 @@ public class ByebyeTeleOp extends OpMode {
     // Aruncare
     private double goalDistanceIn = Double.NaN;
     private double autoDistanceIn = Double.NaN; // ultima distanță validă cât timp LT e ținut
-    private double manualRpm, wantedRpm;
+    private double manualRpm = ByebyeConfig.OUTTAKE_DEFAULT_RPM;
+    private double wantedRpm;
+    private boolean flywheelEnabled;
     private boolean ready;
 
     // Transfer
@@ -266,6 +269,7 @@ public class ByebyeTeleOp extends OpMode {
 
     // RPM manual din bumpere; cu LT ținut, RPM și hood se calculează din distanță
     private void updateShooter() {
+        if (gamepad2.aWasPressed()) flywheelEnabled = !flywheelEnabled;
         if (gamepad1.rightBumperWasPressed()) changeManualRpm(ByebyeConfig.OUTTAKE_RPM_STEP);
         if (gamepad1.leftBumperWasPressed()) changeManualRpm(-ByebyeConfig.OUTTAKE_RPM_STEP);
 
@@ -273,7 +277,7 @@ public class ByebyeTeleOp extends OpMode {
         if (!aimHeld) autoDistanceIn = Double.NaN;
         else if (!Double.isNaN(goalDistanceIn)) autoDistanceIn = goalDistanceIn;
 
-        wantedRpm = manualRpm;
+        wantedRpm = flywheelEnabled ? manualRpm : 0.0;
         if (isAuto()) {
             wantedRpm = ShotInterpolator.rpmFor(autoDistanceIn);
             shoot.setHood(ShotInterpolator.hoodFor(autoDistanceIn));
@@ -299,6 +303,14 @@ public class ByebyeTeleOp extends OpMode {
 
     // Y pornește/oprește intake-ul, A pornește/oprește reverse-ul
     private void updateTransfer() {
+        // Feed-ul spre coș are prioritate și ocolește oprirea senzorului, dar numai când e READY.
+        if (gamepad2.right_trigger > ByebyeConfig.TRIGGER_THRESHOLD) {
+            closeReads = 0;
+            shoot.setTransferMode(ready && wantedRpm > 1.0 ? ShootingMechanism.TransferMode.FEED
+                    : ShootingMechanism.TransferMode.OFF);
+            return;
+        }
+
         if (gamepad1.yWasPressed()) toggleTransfer(ShootingMechanism.TransferMode.INTAKE);
         if (gamepad1.aWasPressed()) toggleTransfer(ShootingMechanism.TransferMode.REVERSE);
         stopIntakeWhenLoaded();
@@ -318,6 +330,10 @@ public class ByebyeTeleOp extends OpMode {
             return;
         }
         sensorMm = shoot.getDistanceMm();
+        if (!ByebyeConfig.TRANSFER_SENSOR_AUTO_STOP) {
+            closeReads = 0;
+            return;
+        }
         boolean close = sensorMm < ByebyeConfig.SENSOR_STOP_MM; // false și pentru NaN
         closeReads = close ? closeReads + 1 : 0;
 
@@ -328,10 +344,13 @@ public class ByebyeTeleOp extends OpMode {
         }
     }
 
-    // Rampă, mânuță și reglaj manual de hood
+    // Rampă, mânuță, unicul servo al turelei și unghiul de lansare (hood)
     private void updateServos() {
         if (gamepad1.xWasPressed()) shoot.toggleRamp();
         if (gamepad1.bWasPressed()) shoot.toggleHand();
+
+        if (gamepad1.dpadLeftWasPressed()) shoot.adjustTurret(-ByebyeConfig.TURELA_STEP);
+        if (gamepad1.dpadRightWasPressed()) shoot.adjustTurret(ByebyeConfig.TURELA_STEP);
 
         boolean up = gamepad1.dpadUpWasPressed();
         boolean down = gamepad1.dpadDownWasPressed();
@@ -383,6 +402,8 @@ public class ByebyeTeleOp extends OpMode {
         telemetry.addData("Outtake", "%s  target %.0f rpm  actual %.0f rpm  pw %.2f",
                 isAuto() ? "AUTO" : "MANUAL", shoot.getTargetRpm(), shoot.getMeasuredRpm(),
                 shoot.getFlywheelPower());
+        telemetry.addData("Flywheel enabled / intake sensor stop", "%s / %s",
+                isAuto() ? "AUTO" : flywheelEnabled, ByebyeConfig.TRANSFER_SENSOR_AUTO_STOP);
         telemetry.addData("Flywheel at speed / encoder fault", "%s / %s",
                 shoot.isAtSpeed(), shoot.hasEncoderFault());
         telemetry.addData("Transfer", shoot.getTransferMode());
@@ -409,7 +430,8 @@ public class ByebyeTeleOp extends OpMode {
     }
 
     private String turretStatus() {
-        return shoot.hasTurela() ? fmt("holding %.2f", ByebyeConfig.TURELA_POS) : "not in config";
+        return shoot.hasTurela() ? fmt("one turret servo at %.2f", shoot.getTurretPosition())
+                : "missing servo '" + ByebyeConfig.TURELA_SERVO + "'";
     }
 
     private static String orientation(YawPitchRollAngles a) {

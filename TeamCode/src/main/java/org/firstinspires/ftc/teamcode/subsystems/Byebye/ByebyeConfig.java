@@ -115,6 +115,7 @@ public class ByebyeConfig {
     public static double FLYWHEEL_TOLERANCE_FRACTION = 0.02;
     public static long FLYWHEEL_AT_SPEED_HOLD_MS = 150;
     public static double OUTTAKE_RPM_STEP = 100.0;
+    public static double OUTTAKE_DEFAULT_RPM = 3500.0;
 
     public static double DISTANCE_FILTER_ALPHA = 0.3;
 
@@ -133,6 +134,9 @@ public class ByebyeConfig {
     public static double REVERSE_BACK_POWER = 1.0;
     public static double SENSOR_STOP_MM = 20.0;
     public static int SENSOR_CONFIRM_READS = 2;
+    // Leave intake running until the driver toggles it off; enable only if the sensor
+    // is reliably positioned to detect a ball at the transfer stop point.
+    public static boolean TRANSFER_SENSOR_AUTO_STOP = false;
 
     public static double RAMP_POS_A = 0.2;
     public static double RAMP_POS_B = 0.4;
@@ -144,7 +148,11 @@ public class ByebyeConfig {
     public static double ANGLE_MIN = 0.0;
     public static double ANGLE_MAX = 1.0;
 
+    // One turret servo (azimuth). ANGLE_SERVO above is the launcher hood/pitch.
     public static double TURELA_POS = 0.5;
+    public static double TURELA_STEP = 0.02;
+    public static double TURELA_MIN = 0.0;
+    public static double TURELA_MAX = 1.0;
 
     // =====================================================================
     // VISION (Limelight tag detection)

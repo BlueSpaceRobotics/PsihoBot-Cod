@@ -145,10 +145,11 @@ public class AutonomieByebye extends LinearOpMode {
         return sequential(steps.toArray(new Command[0]));
     }
 
-    // Accelerează volanta, apoi alimentează doar dacă a ajuns la turație
+    // Așteaptă turația; dacă encoderul dă fault, folosește fallback-ul open-loop.
     private Command shootCommand(int balls) {
         return sequential(this.spinUpCommand(),
-                Commands.conditional(shoot::isAtSpeed, this.feedCommand(balls), Commands.instant(() -> {
+                Commands.conditional(() -> shoot.isAtSpeed() || shoot.hasEncoderFault(),
+                        this.feedCommand(balls), Commands.instant(() -> {
                 })));
     }
 
@@ -161,7 +162,8 @@ public class AutonomieByebye extends LinearOpMode {
                     shoot.setTransferMode(TransferMode.OFF);
                 })
                 .setExecute(() -> shoot.setShotForDistance(Double.isNaN(goalDistanceIn) ? ByebyeConfig.AUTO_FALLBACK_DISTANCE_IN : goalDistanceIn, true))
-                .setDone(() -> shoot.isAtSpeed() || timer.milliseconds() >= ByebyeConfig.AUTO_SPINUP_TIMEOUT_MS);
+                .setDone(() -> shoot.isAtSpeed() || shoot.hasEncoderFault()
+                        || timer.milliseconds() >= ByebyeConfig.AUTO_SPINUP_TIMEOUT_MS);
     }
 
     // Rulează transferul un timp proporțional cu numărul de bile
@@ -170,7 +172,7 @@ public class AutonomieByebye extends LinearOpMode {
         return new CommandBuilder()
                 .setStart(() -> {
                     timer.reset();
-                    shoot.setTransferMode(TransferMode.INTAKE);
+                    shoot.setTransferMode(TransferMode.FEED);
                 })
                 .setDone(() -> timer.milliseconds() >= Math.max(1, balls) * ByebyeConfig.AUTO_FEED_PER_BALL_MS)
                 .setEnd(end -> shoot.setTransferMode(TransferMode.OFF));
@@ -180,15 +182,25 @@ public class AutonomieByebye extends LinearOpMode {
     private Command followWithIntake(Path path) {
         return new CommandBuilder()
                 .setStart(() -> {
+                    // RAMP_POS_B is the lowered position used to collect game pieces.
+                    shoot.setRampDeployed(true);
                     shoot.setTransferMode(TransferMode.INTAKE);
                     follower.follow(path);
                 })
                 .setExecute(() -> {
-                    boolean loaded = shoot.getDistanceMm() < ByebyeConfig.SENSOR_STOP_MM;
+                    boolean loaded = false;
+                    if (ByebyeConfig.TRANSFER_SENSOR_AUTO_STOP) {
+                        double distanceMm = shoot.getDistanceMm();
+                        loaded = !Double.isNaN(distanceMm) && distanceMm > 0
+                                && distanceMm < ByebyeConfig.SENSOR_STOP_MM;
+                    }
                     shoot.setTransferMode(loaded ? TransferMode.OFF : TransferMode.INTAKE);
                 })
                 .setDone(follower::atParametricEnd)
-                .setEnd(end -> shoot.setTransferMode(TransferMode.OFF));
+                .setEnd(end -> {
+                    shoot.setTransferMode(TransferMode.OFF);
+                    shoot.setRampDeployed(false);
+                });
     }
 
     // ---------- Poze ----------
@@ -243,8 +255,10 @@ public class AutonomieByebye extends LinearOpMode {
         telemetry.addData("Limelight", vision.goalVisible ? this.goalText(" ") : "no tags");
         telemetry.addData("Flywheel", "target %.0f / actual %.0f rpm  at speed %s",
                 shoot.getTargetRpm(), shoot.getMeasuredRpm(), shoot.isAtSpeed());
+        telemetry.addData("Flywheel encoder fault", shoot.hasEncoderFault());
         telemetry.addData("Transfer", shoot.getTransferMode());
         telemetry.addData("Hood", "%.2f", shoot.getHood());
+        telemetry.addData("Ramp", "%.2f", shoot.getRampPos());
         telemetry.addData("Battery (V)", "%.2f", shoot.getVoltage());
 //        telemetry.addData("Algo debug", follower.debug().algorithm()); // Debug pentru informatii multiple
         telemetry.addData("Drivetrain debug", follower.debug().drivetrain());
