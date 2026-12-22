@@ -99,7 +99,7 @@ public class PsihoBotFieldView extends OpMode {
 
     // For debugging: what field-centric actually sends to the drive
     private double lastNewForward = 0, lastNewRight = 0;
-    private GoBildaPinpointDriver odo;
+  //  private GoBildaPinpointDriver odo;
     private boolean autoOuttake = false;
     private boolean lastDpadUp = false;
     private double distToBasket = 0;
@@ -148,8 +148,8 @@ public class PsihoBotFieldView extends OpMode {
         senzorDistantaFata = hardwareMap.get(DistanceSensor.class, "senzorDistantaFata");
         senzorDistantaSpate = hardwareMap.get(DistanceSensor.class, "senzorDistantaSpate");
 
-        odo = hardwareMap.get(GoBildaPinpointDriver.class, "odo");
-        odo.setOffsets(-163.0,76.0, DistanceUnit.MM);
+     //   odo = hardwareMap.get(GoBildaPinpointDriver.class, "odo");
+      //  odo.setOffsets(-163.0,76.0, DistanceUnit.MM);
     }
 
     @Override
