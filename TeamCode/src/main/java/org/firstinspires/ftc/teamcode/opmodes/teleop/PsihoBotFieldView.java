@@ -1,6 +1,5 @@
 package org.firstinspires.ftc.teamcode.opmodes.teleop;
 
-import com.qualcomm.hardware.gobilda.GoBildaPinpointDriver;
 import com.qualcomm.hardware.lynx.LynxModule;
 import com.qualcomm.hardware.rev.RevHubOrientationOnRobot;
 import com.qualcomm.robotcore.eventloop.opmode.OpMode;
@@ -17,6 +16,8 @@ import org.firstinspires.ftc.robotcore.external.navigation.AngleUnit;
 import org.firstinspires.ftc.robotcore.external.navigation.DistanceUnit;
 import org.firstinspires.ftc.robotcore.external.navigation.YawPitchRollAngles;
 import org.firstinspires.ftc.teamcode.subsystems.MecanumDrivePetru;
+import org.firstinspires.ftc.teamcode.subsystems.Odometry;
+import org.firstinspires.ftc.teamcode.subsystems.Turret;
 
 import java.util.List;
 
@@ -46,6 +47,29 @@ public class PsihoBotFieldView extends OpMode {
     static final double UNGHI_POS = 0.6;
     static final double RAMPA_START = 0.25, RAMPA_ALT = 0.95;
     static final double MANUTA_START = 0.4, MANUTA_ALT = 0.2;
+
+    // ================= TURRET: FILL IN THESE POSITIONS (cm) =================
+    // Stand behind the robot at the start, looking the way it faces.
+    //   FORWARD = cm from the wall BEHIND the robot
+    //   RIGHT   = cm from the wall on the LEFT
+    // Replace every EMPTY with a number. Tracking stays off until all are filled in.
+    static final double EMPTY = Double.NaN;
+
+    // Left blue goal: the point on the floor right under it
+    static final double LEFT_GOAL_FORWARD = 150;
+    static final double LEFT_GOAL_RIGHT = 180;
+    // Right blue goal: the point on the floor right under it
+    static final double RIGHT_GOAL_FORWARD = 150;
+    static final double RIGHT_GOAL_RIGHT = 300;
+    // Center of the robot when you press Start
+    static final double START_FORWARD = 0;
+    static final double START_RIGHT = 0;
+    // Half of the field: left of this line = left goal, right of it = right goal
+    static final double HALF_LINE_RIGHT = 180;
+    // ========================================================================
+
+    static final double START_HEADING = 0;          // 0 = robot faces straight forward at the start
+    static final double GOAL_SWITCH_MARGIN = 8;     // cm past the line before the goal changes
 
     // Control Hub mounting. Hub stands on its edge, USB ports point UP.
     // LOGO = which way the big REV-logo face looks, seen from behind the robot:
@@ -78,7 +102,8 @@ public class PsihoBotFieldView extends OpMode {
     // when the value actually changes. Every hub write costs ~1-2 ms of loop time.
     private CachedMotor outtakeMotor, fataTransfer, spateTransfer;
     private CachedServo unghiServo, servoRampa, servoManutaTransfer;
-    private Servo gearboxl, gearboxr;
+    private Odometry odo;
+    private Turret turret;
 
     // ======================= STATE =======================
     private double velocityOuttake = 0;         // ticks per second
@@ -99,7 +124,12 @@ public class PsihoBotFieldView extends OpMode {
 
     // For debugging: what field-centric actually sends to the drive
     private double lastNewForward = 0, lastNewRight = 0;
-  //  private GoBildaPinpointDriver odo;
+
+    // Turret tracking (D-pad up turns it on / off)
+    private boolean turretTracking = false;
+    private boolean useLeftGoal = true;         // the left goal is first
+    private boolean positionsFilled = false;
+    private boolean goalReachable = false;
     private boolean autoOuttake = false;
     private boolean lastDpadUp = false;
     private double distToBasket = 0;
@@ -137,10 +167,8 @@ public class PsihoBotFieldView extends OpMode {
         unghiServo.set(UNGHI_POS);
         servoRampa.set(RAMPA_START);
         servoManutaTransfer.set(MANUTA_START);
-        gearboxl = hardwareMap.servo.get("gearboxl");
-        gearboxr = hardwareMap.servo.get("gearboxr");
-        gearboxl.setPosition(0.16);
-        gearboxr.setPosition(0.16);
+        turret = new Turret(hardwareMap);
+        turret.goToStart();
 
         imu = hardwareMap.get(IMU.class, "imu");
         imu.initialize(new IMU.Parameters(new RevHubOrientationOnRobot(LOGO_DIR, USB_DIR)));
@@ -148,14 +176,23 @@ public class PsihoBotFieldView extends OpMode {
         senzorDistantaFata = hardwareMap.get(DistanceSensor.class, "senzorDistantaFata");
         senzorDistantaSpate = hardwareMap.get(DistanceSensor.class, "senzorDistantaSpate");
 
-     //   odo = hardwareMap.get(GoBildaPinpointDriver.class, "odo");
-      //  odo.setOffsets(-163.0,76.0, DistanceUnit.MM);
+        // Calibrates the Pinpoint: the robot must be still during init
+        odo = new Odometry(hardwareMap);
+        odo.reset();
     }
 
     @Override
     public void start() {
         // Robot must be pointing "forward" when you press Start
         imu.resetYaw();
+        // A sum with an EMPTY (NaN) in it is NaN, so this is true only when all are filled in
+        positionsFilled = !Double.isNaN(LEFT_GOAL_FORWARD + LEFT_GOAL_RIGHT + RIGHT_GOAL_FORWARD
+                + RIGHT_GOAL_RIGHT + START_FORWARD + START_RIGHT + HALF_LINE_RIGHT);
+        if (positionsFilled) {
+            // Odometry uses x = forward, y = left, so "right" becomes -y
+            odo.setPose(START_FORWARD, -START_RIGHT, START_HEADING);
+            useLeftGoal = START_RIGHT <= HALF_LINE_RIGHT;
+        }
         loopTimer.reset();
     }
 
@@ -249,6 +286,23 @@ public class PsihoBotFieldView extends OpMode {
         // ---------------- SERVOS ----------------
         if (gamepad1.x && !lastX) rampaAlt = !rampaAlt;
 
+        // ---------------- TURRET ----------------
+        odo.update();
+        if (gamepad1.dpad_up && !lastDpadUp && positionsFilled) turretTracking = !turretTracking;
+
+        // Left half of the field -> left goal, right half -> right goal.
+        // Close to the line, keep the current one so the turret doesn't flick back and forth.
+        double robotRight = -odo.y;
+        if (robotRight < HALF_LINE_RIGHT - GOAL_SWITCH_MARGIN) useLeftGoal = true;
+        else if (robotRight > HALF_LINE_RIGHT + GOAL_SWITCH_MARGIN) useLeftGoal = false;
+
+        // Runs every loop, so it follows both driving and rotating
+        if (turretTracking) {
+            goalReachable = turret.aimAt(
+                    useLeftGoal ? LEFT_GOAL_FORWARD : RIGHT_GOAL_FORWARD,
+                    -(useLeftGoal ? LEFT_GOAL_RIGHT : RIGHT_GOAL_RIGHT), odo);
+        }
+
         // ---------------- WRITE OUTPUTS (only sent if changed) ----------------
         outtakeMotor.setTicks(velocityOuttake);
         fataTransfer.setFraction(transferMode.fata);
@@ -265,6 +319,7 @@ public class PsihoBotFieldView extends OpMode {
         lastX = gamepad1.x;
         lastB = gamepad1.b;
         lastOptions = gamepad1.options;
+        lastDpadUp = gamepad1.dpad_up;
 
         // ---------------- TELEMETRY ----------------
         telemetry.addData("Loop", "%.1f ms (%.0f Hz)", loopMs, loopMs > 0 ? 1000.0 / loopMs : 0);
@@ -281,7 +336,16 @@ public class PsihoBotFieldView extends OpMode {
         telemetry.addData("Distanta Fata / Spate (mm)", "%.0f / %.0f", distantaFata, distantaSpate);
         telemetry.addData("Front ball seen (s)", "%.1f", frontBallSeen ? frontBallTimer.seconds() : 0.0);
 
+        telemetry.addData("Turret (D-pad up)", !positionsFilled ? "FILL IN THE POSITIONS"
+                : !turretTracking ? "OFF"
+                : (useLeftGoal ? "LEFT goal" : "RIGHT goal") + (goalReachable ? "" : " - OUT OF RANGE"));
+
         if (DEBUG_TELEMETRY) {
+            telemetry.addData("Pinpoint", "%s  forward pod %d  sideways pod %d",
+                    odo.getStatus(), odo.getForwardPodTicks(), odo.getSidewaysPodTicks());
+            telemetry.addData("Odometry", "forward %.1f  right %.1f cm  heading %.1f",
+                    odo.x, -odo.y, Math.toDegrees(odo.heading));
+            telemetry.addData("Turret target (deg)", "%.1f", turret.getTargetAngle());
             telemetry.addData("Yaw", "%.1f", angles.getYaw(AngleUnit.DEGREES));
             telemetry.addData("Pitch / Roll", "%.1f / %.1f",
                     angles.getPitch(AngleUnit.DEGREES), angles.getRoll(AngleUnit.DEGREES));
