@@ -8,9 +8,9 @@ import org.firstinspires.ftc.robotcore.external.navigation.Pose2D;
 import org.firstinspires.ftc.robotcore.external.navigation.UnnormalizedAngleUnit;
 
 public class Odometry {
-    // Centimeters from the robot's tracking point (moved here from PsihoBotFieldView: -163, 76 mm)
-    static final double X_POD_OFFSET = -16.3; // forward pod: left is +, right is -
-    static final double Y_POD_OFFSET = 7.6;   // sideways pod: forward is +, backward is -
+    // Centimeters from the robot's tracking point (tuned values from pedro/Constants, inches x 2.54)
+    static final double X_POD_OFFSET = -16.37; // forward pod: left is +, right is -
+    static final double Y_POD_OFFSET = 7.66;   // sideways pod: forward is +, backward is -
 
     private final GoBildaPinpointDriver pinpoint;
 
