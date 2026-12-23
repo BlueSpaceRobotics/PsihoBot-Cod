@@ -60,7 +60,7 @@ public class PsihoBotFieldView extends OpMode {
     static final double LEFT_GOAL_RIGHT = 120;
     // Right blue goal: the point on the floor right under it
     static final double RIGHT_GOAL_FORWARD = 150;
-    static final double RIGHT_GOAL_RIGHT = 300;
+    static final double RIGHT_GOAL_RIGHT = 240;
     // Center of the robot when you press Start
     static final double START_FORWARD = 21.8;  // half of 43.6 cm (front to back), back touching the wall
     static final double START_RIGHT = 16.7;    // half of 33.4 cm (side to side), left side touching the wall
