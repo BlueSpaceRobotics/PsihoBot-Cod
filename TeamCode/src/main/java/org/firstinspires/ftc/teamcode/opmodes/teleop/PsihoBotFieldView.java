@@ -9,6 +9,7 @@ import com.qualcomm.robotcore.hardware.DcMotorEx;
 import com.qualcomm.robotcore.hardware.DcMotorSimple;
 import com.qualcomm.robotcore.hardware.DistanceSensor;
 import com.qualcomm.robotcore.hardware.IMU;
+import com.qualcomm.robotcore.hardware.PIDFCoefficients;
 import com.qualcomm.robotcore.hardware.Servo;
 import com.qualcomm.robotcore.util.ElapsedTime;
 
@@ -100,7 +101,9 @@ public class PsihoBotFieldView extends OpMode {
 
     // Motors/servos wrapped with a write cache: a command is only sent to the hub
     // when the value actually changes. Every hub write costs ~1-2 ms of loop time.
-    private CachedMotor outtakeMotor, fataTransfer, spateTransfer;
+    private CachedMotor  outtakeMotor, fataTransfer, spateTransfer;
+    private DcMotorEx outtake;
+
     private CachedServo unghiServo, servoRampa, servoManutaTransfer;
     private Odometry odo;
     private Turret turret;
@@ -133,6 +136,15 @@ public class PsihoBotFieldView extends OpMode {
     private boolean autoOuttake = false;
     private boolean lastDpadUp = false;
     private double distToBasket = 0;
+
+    // ---------- Outtake Tuning ---------------
+    private double highVelocity = 1030;
+    private double lowVelocity = 500;
+    double curTargetVelocity = highVelocity;
+    double F = 0;
+    double P = 0;
+    double[] stepSizes = {1.0, 0.1, 0.01,0.001, 0.0001};
+    int stepIndex = 0;
     @Override
     public void init() {
         // BULK READS: all encoder/velocity/digital/analog reads of a hub come from one
@@ -144,9 +156,11 @@ public class PsihoBotFieldView extends OpMode {
 
         drive.init(hardwareMap);
 
-        DcMotorEx outtake = hardwareMap.get(DcMotorEx.class, "outtake");
+        outtake = hardwareMap.get(DcMotorEx.class, "outtake");
         outtake.setMode(DcMotor.RunMode.RUN_USING_ENCODER);
-        outtake.setZeroPowerBehavior(DcMotor.ZeroPowerBehavior.BRAKE);
+        outtake.setZeroPowerBehavior(DcMotor.ZeroPowerBehavior.FLOAT);
+        PIDFCoefficients pidfCoefficients = new PIDFCoefficients(P, 0, 0, F);
+        outtake.setPIDFCoefficients(DcMotor.RunMode.RUN_USING_ENCODER, pidfCoefficients);
         outtakeMotor = new CachedMotor(outtake, MAX_TICKS_OUTTAKE);
 
         DcMotorEx spate = hardwareMap.get(DcMotorEx.class, "spate_transfer");
@@ -223,6 +237,38 @@ public class PsihoBotFieldView extends OpMode {
         } else {
             driveFieldRelative(forward, right, rotate, heading); // field-centric
         }
+
+        // ---------- Gamepad2 outtake test ----------------
+        if(gamepad2.yWasPressed()){
+            if(curTargetVelocity == highVelocity){
+                curTargetVelocity = lowVelocity;
+            }
+            else {
+                curTargetVelocity = highVelocity;
+            }
+        }
+        if(gamepad2.bWasPressed()){
+            stepIndex = (stepIndex + 1) % stepSizes.length;
+        }
+
+        if(gamepad2.dpadLeftWasPressed()){
+            F -= stepSizes[stepIndex];
+        }
+        if(gamepad2.dpadRightWasPressed()){
+            F += stepSizes[stepIndex];
+        }
+        if(gamepad2.dpadUpWasPressed()){
+            P += stepSizes[stepIndex];
+        }
+        if(gamepad2.dpadDownWasPressed()){
+            P -= stepSizes[stepIndex];
+        }
+
+        PIDFCoefficients pidfCoefficients = new PIDFCoefficients(P, 0, 0, F);
+        outtake.setPIDFCoefficients(DcMotor.RunMode.RUN_USING_ENCODER, pidfCoefficients);
+
+        double curVelocity = outtake.getVelocity();
+        double error = curTargetVelocity - curVelocity;
 
         // ---------------- OUTTAKE SPEED ----------------
         if (gamepad1.right_bumper && !lastRB) velocityOuttake += OUTTAKE_STEP;
@@ -304,7 +350,7 @@ public class PsihoBotFieldView extends OpMode {
         }
 
         // ---------------- WRITE OUTPUTS (only sent if changed) ----------------
-        outtakeMotor.setTicks(velocityOuttake);
+        outtakeMotor.setTicks(curTargetVelocity);
         fataTransfer.setFraction(transferMode.fata);
         spateTransfer.setFraction(transferMode.spate);
         servoRampa.set(rampaAlt ? RAMPA_ALT : RAMPA_START);
@@ -322,6 +368,8 @@ public class PsihoBotFieldView extends OpMode {
         lastDpadUp = gamepad1.dpad_up;
 
         // ---------------- TELEMETRY ----------------
+        telemetry.addData("Target Velocity", curTargetVelocity);
+
         telemetry.addData("Loop", "%.1f ms (%.0f Hz)", loopMs, loopMs > 0 ? 1000.0 / loopMs : 0);
         if (transferMode == TransferMode.FEED) {
             telemetry.addData("Transfer", "FEED (%.1f s left)", FEED_TIME_S - feedTimer.seconds());
