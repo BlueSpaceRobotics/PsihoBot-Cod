@@ -1,5 +1,7 @@
 package org.firstinspires.ftc.teamcode.opmodes.teleop;
 
+import com.arcrobotics.ftclib.geometry.Pose2d;
+import com.pedropathing.utils.Angle;
 import com.qualcomm.hardware.gobilda.GoBildaPinpointDriver;
 import com.qualcomm.hardware.lynx.LynxModule;
 import com.qualcomm.hardware.rev.RevHubOrientationOnRobot;
@@ -15,6 +17,7 @@ import com.qualcomm.robotcore.util.ElapsedTime;
 
 import org.firstinspires.ftc.robotcore.external.navigation.AngleUnit;
 import org.firstinspires.ftc.robotcore.external.navigation.DistanceUnit;
+import org.firstinspires.ftc.robotcore.external.navigation.Pose2D;
 import org.firstinspires.ftc.robotcore.external.navigation.YawPitchRollAngles;
 import org.firstinspires.ftc.teamcode.subsystems.MecanumDrivePetru;
 
@@ -44,7 +47,7 @@ public class PsihoBotFieldView extends OpMode {
 
     // Servo positions (first value = position at init, B / X toggles to the second)
     static final double UNGHI_POS = 0.6;
-    static final double RAMPA_START = 0.25, RAMPA_ALT = 0.95;
+    static final double RAMPA_START = 0.25, RAMPA_ALT = 1;
     static final double MANUTA_START = 0.4, MANUTA_ALT = 0.2;
 
     // Control Hub mounting. Hub stands on its edge, USB ports point UP.
@@ -79,18 +82,18 @@ public class PsihoBotFieldView extends OpMode {
     private CachedMotor outtakeMotor, fataTransfer, spateTransfer;
     private CachedServo unghiServo, servoRampa, servoManutaTransfer;
     private Servo gearboxl, gearboxr;
+    private GoBildaPinpointDriver odo;
 
     // ======================= STATE =======================
     private double velocityOuttake = 0;         // ticks per second
     private TransferMode transferMode = TransferMode.OFF;
     private boolean rampaAlt = false;
     private boolean manutaAlt = false;
-    private boolean manutaBeforeFeed = false;   // servo position to go back to after B
+    private boolean manutaBeforeFeed = false;
     private double distantaFata = Double.NaN;
     private double distantaSpate = Double.NaN;
-    private boolean frontBallSeen = false;      // front sensor currently sees a ball
+    private boolean frontBallSeen = false;
 
-    // Previous button states for edge detection
     private boolean lastRB, lastLB, lastY, lastA, lastX, lastB, lastOptions;
 
     private final ElapsedTime feedTimer = new ElapsedTime();
@@ -99,7 +102,6 @@ public class PsihoBotFieldView extends OpMode {
 
     // For debugging: what field-centric actually sends to the drive
     private double lastNewForward = 0, lastNewRight = 0;
-  //  private GoBildaPinpointDriver odo;
     private boolean autoOuttake = false;
     private boolean lastDpadUp = false;
     private double distToBasket = 0;
@@ -148,15 +150,22 @@ public class PsihoBotFieldView extends OpMode {
         senzorDistantaFata = hardwareMap.get(DistanceSensor.class, "senzorDistantaFata");
         senzorDistantaSpate = hardwareMap.get(DistanceSensor.class, "senzorDistantaSpate");
 
-     //   odo = hardwareMap.get(GoBildaPinpointDriver.class, "odo");
-      //  odo.setOffsets(-163.0,76.0, DistanceUnit.MM);
+        odo = hardwareMap.get(GoBildaPinpointDriver.class, "pinpoint");
+        odo.setOffsets(-163.0,76.0, DistanceUnit.MM);
+        odo.setEncoderResolution(GoBildaPinpointDriver.GoBildaOdometryPods.goBILDA_4_BAR_POD);
+        odo.setEncoderDirections(GoBildaPinpointDriver.EncoderDirection.FORWARD, GoBildaPinpointDriver.EncoderDirection.FORWARD);
+        odo.resetPosAndIMU();
+
     }
 
     @Override
     public void start() {
         // Robot must be pointing "forward" when you press Start
+        odo.setPosition(new Pose2D(DistanceUnit.MM, -184.93543, -167.09857, AngleUnit.RADIANS, 90));
         imu.resetYaw();
         loopTimer.reset();
+        velocityOuttake = 1030;
+        outtakeMotor.setTicks(velocityOuttake);
     }
 
     @Override
@@ -171,6 +180,10 @@ public class PsihoBotFieldView extends OpMode {
         double forward = deadzone(-gamepad1.left_stick_y);
         double right   = deadzone( gamepad1.left_stick_x);
         double rotate  = deadzone( gamepad1.right_stick_x);
+        // --------------Odometrie----------------
+        odo.update();
+        Pose2D pos = odo.getPosition();
+
 
         // Point the robot "forward", then press Options to zero the heading (once per press)
         if (gamepad1.options && !lastOptions) imu.resetYaw();
@@ -273,6 +286,10 @@ public class PsihoBotFieldView extends OpMode {
         } else {
             telemetry.addData("Transfer", transferMode);
         }
+        telemetry.addData("XPosition", pos.getX(DistanceUnit.MM));
+        telemetry.addData("YPosition", pos.getY(DistanceUnit.MM));
+        telemetry.addData("Pinpoint status", odo.getDeviceStatus());
+        telemetry.addData("Pinpoint heading", "%.1f", odo.getHeading(AngleUnit.DEGREES));
         telemetry.addData("Velocity Outtake (setting)", velocityOuttake);
         // target / real speed in ticks per second: the two numbers should be close
         telemetry.addData("Outtake target / real", "%.0f / %.0f", outtakeMotor.target(), outtakeMotor.real());
