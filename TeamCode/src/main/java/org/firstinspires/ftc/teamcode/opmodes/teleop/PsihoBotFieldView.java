@@ -15,6 +15,7 @@ import com.qualcomm.robotcore.util.ElapsedTime;
 import org.firstinspires.ftc.robotcore.external.navigation.AngleUnit;
 import org.firstinspires.ftc.robotcore.external.navigation.DistanceUnit;
 import org.firstinspires.ftc.robotcore.external.navigation.YawPitchRollAngles;
+import org.firstinspires.ftc.teamcode.control.ServoWrapper;
 import org.firstinspires.ftc.teamcode.subsystems.MecanumDrivePetru;
 import org.firstinspires.ftc.teamcode.subsystems.Odometry;
 import org.firstinspires.ftc.teamcode.subsystems.Turret;
@@ -47,8 +48,8 @@ public class PsihoBotFieldView extends OpMode {
     //
     // NOTE: these are in the hub's internal 0-32767 units, NOT 0-1 power. Gains copied
     // from a hand-written controller will be off by about four orders of magnitude.
-    static final double OUTTAKE_F = 32767.0 / MAX_TICKS_OUTTAKE;
-    static final double OUTTAKE_P = 0.1 * OUTTAKE_F;   // a tenth of F is the usual start
+    static final double OUTTAKE_F = 23.7;
+    static final double OUTTAKE_P = 200;   // a tenth of F is the usual start
     static final double OUTTAKE_I = 0.0;
     static final double OUTTAKE_D = 0.0;
     // TRANSFER: the speeds in this file are fractions of the motor's top speed (1 = top, 0.5 = half).
@@ -164,7 +165,7 @@ public class PsihoBotFieldView extends OpMode {
     private CachedServo unghiServo, servoRampa, servoManutaTransfer;
     private Odometry odo;
     private Turret turret;
-
+    private Servo RGBIndicator;
     // ======================= STATE =======================
     private double velocityOuttake = 0;         // ticks per second
     private TransferMode transferMode = TransferMode.OFF;
@@ -193,6 +194,10 @@ public class PsihoBotFieldView extends OpMode {
     private boolean autoOuttake = false;
     private boolean lastDpadUp = false;
     private boolean lastDpadDown = false;
+    private double empty = 1;
+    static final double green = 0.500;
+    static final double orange = 0.333;
+    static final double red = 0.280;
     private double distToBasket = 0;
     /** Biggest target-minus-real speed seen in the current B burst, ticks per second. */
     private double worstDipTicks = 0;
@@ -255,6 +260,8 @@ public class PsihoBotFieldView extends OpMode {
         // Calibrates the Pinpoint: the robot must be still during init
         odo = new Odometry(hardwareMap);
         odo.reset();
+
+        RGBIndicator = hardwareMap.get(Servo.class, "RGBIndicator");
     }
 
     @Override
@@ -319,6 +326,7 @@ public class PsihoBotFieldView extends OpMode {
             }
             if (gamepad1.y && !lastY) {
                 transferMode = (transferMode == TransferMode.REVERSE) ? TransferMode.OFF : TransferMode.REVERSE;
+                empty = 0;
             }
         }
 
@@ -333,6 +341,7 @@ public class PsihoBotFieldView extends OpMode {
         if (transferMode == TransferMode.FEED && feedTimer.seconds() >= FEED_TIME_S) {
             manutaAlt = manutaBeforeFeed;
             transferMode = TransferMode.OFF;
+            empty = 0;
         }
 
         // Both sensors are read every loop, in every mode, so telemetry is always live.
@@ -343,6 +352,8 @@ public class PsihoBotFieldView extends OpMode {
             // Ball at the back -> stop only spate_transfer
             if (!Double.isNaN(distantaSpate) && distantaSpate < DISTANCE_STOP_SPATE_MM) {
                 transferMode = TransferMode.INTAKE_SPATE_FULL;
+                RGBIndicator.setPosition(orange);
+                empty = 0.25;
             }
         }
         if (transferMode == TransferMode.INTAKE || transferMode == TransferMode.INTAKE_SPATE_FULL) {
@@ -354,6 +365,8 @@ public class PsihoBotFieldView extends OpMode {
                 } else if (frontBallTimer.seconds() >= FRONT_FULL_TIME_S) {
                     transferMode = TransferMode.OFF;
                     frontBallSeen = false;
+                    empty = 1;
+                    RGBIndicator.setPosition(green);
                 }
             } else {
                 frontBallSeen = false;                  // ball gone: it was just passing by
@@ -361,6 +374,8 @@ public class PsihoBotFieldView extends OpMode {
         } else {
             frontBallSeen = false;                      // not intaking: start fresh next time
         }
+        if(empty == 0)
+            RGBIndicator.setPosition(red);
 
         // ---------------- SERVOS ----------------
         if (gamepad1.x && !lastX) rampaAlt = !rampaAlt;
