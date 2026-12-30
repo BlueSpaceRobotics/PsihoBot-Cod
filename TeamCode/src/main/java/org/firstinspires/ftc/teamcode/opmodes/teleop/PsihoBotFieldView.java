@@ -165,7 +165,8 @@ public class PsihoBotFieldView extends OpMode {
     private CachedServo unghiServo, servoRampa, servoManutaTransfer;
     private Odometry odo;
     private Turret turret;
-    private Servo RGBIndicator;
+    private ServoWrapper RGBIndicatorLight;
+
     // ======================= STATE =======================
     private double velocityOuttake = 0;         // ticks per second
     private TransferMode transferMode = TransferMode.OFF;
@@ -261,7 +262,8 @@ public class PsihoBotFieldView extends OpMode {
         odo = new Odometry(hardwareMap);
         odo.reset();
 
-        RGBIndicator = hardwareMap.get(Servo.class, "RGBIndicator");
+        Servo RGBIndicator = hardwareMap.get(Servo.class, "RGBIndicator");
+        RGBIndicatorLight = new ServoWrapper(RGBIndicator);
     }
 
     @Override
@@ -279,6 +281,12 @@ public class PsihoBotFieldView extends OpMode {
             useLeftGoal = START_RIGHT <= HALF_LINE_RIGHT;
         }
         loopTimer.reset();
+        distantaFata = senzorDistantaFata.getDistance(DistanceUnit.MM);
+        if(distantaFata < DISTANCE_STOP_FATA_MM){
+            RGBIndicatorLight.setPosition(green);
+        }else {
+            RGBIndicatorLight.setPosition(red);
+        }
     }
 
     @Override
@@ -352,7 +360,7 @@ public class PsihoBotFieldView extends OpMode {
             // Ball at the back -> stop only spate_transfer
             if (!Double.isNaN(distantaSpate) && distantaSpate < DISTANCE_STOP_SPATE_MM) {
                 transferMode = TransferMode.INTAKE_SPATE_FULL;
-                RGBIndicator.setPosition(orange);
+                RGBIndicatorLight.setPosition(orange);
                 empty = 0.25;
             }
         }
@@ -366,7 +374,7 @@ public class PsihoBotFieldView extends OpMode {
                     transferMode = TransferMode.OFF;
                     frontBallSeen = false;
                     empty = 1;
-                    RGBIndicator.setPosition(green);
+                    RGBIndicatorLight.setPosition(green);
                 }
             } else {
                 frontBallSeen = false;                  // ball gone: it was just passing by
@@ -375,7 +383,7 @@ public class PsihoBotFieldView extends OpMode {
             frontBallSeen = false;                      // not intaking: start fresh next time
         }
         if(empty == 0)
-            RGBIndicator.setPosition(red);
+            RGBIndicatorLight.setPosition(red);
 
         // ---------------- SERVOS ----------------
         if (gamepad1.x && !lastX) rampaAlt = !rampaAlt;
