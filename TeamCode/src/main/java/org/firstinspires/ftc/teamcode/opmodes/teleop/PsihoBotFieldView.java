@@ -79,14 +79,14 @@ public class PsihoBotFieldView extends OpMode {
     static final double EMPTY = Double.NaN;
 
     // Left blue goal: the point on the floor right under it
-    static final double LEFT_GOAL_FORWARD = 150;
-    static final double LEFT_GOAL_RIGHT = 120;
+    static final double LEFT_GOAL_FORWARD = 213.36;
+    static final double LEFT_GOAL_RIGHT = 121.92;
     // Right blue goal: the point on the floor right under it
-    static final double RIGHT_GOAL_FORWARD = 150;
-    static final double RIGHT_GOAL_RIGHT = 240;
+    static final double RIGHT_GOAL_FORWARD = 213.36;
+    static final double RIGHT_GOAL_RIGHT = 243.84;
     // Center of the robot when you press Start
-    static final double START_FORWARD = 21.8;  // half of 43.6 cm (front to back), back touching the wall
-    static final double START_RIGHT = 16.7;    // half of 33.4 cm (side to side), left side touching the wall
+    static final double START_FORWARD = 140;  // half of 43.6 cm (front to back), back touching the wall
+    static final double START_RIGHT = 7.664528656;    // half of 33.4 cm (side to side), left side touching the wall
     // Half of the field: left of this line = left goal, right of it = right goal
     static final double HALF_LINE_RIGHT = 180;
     // ========================================================================
@@ -128,7 +128,7 @@ public class PsihoBotFieldView extends OpMode {
     static final double TICKS_QUANTUM = 10;
     // ========================================================================
 
-    static final double START_HEADING = 0;          // 0 = robot faces straight forward at the start
+    static final double START_HEADING = 180;          // 0 = robot faces straight forward at the start
     static final double GOAL_SWITCH_MARGIN = 8;     // cm past the line before the goal changes
 
     // Control Hub mounting. Hub stands on its edge, USB ports point UP.
